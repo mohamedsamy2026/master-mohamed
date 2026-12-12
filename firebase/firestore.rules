@@ -1,0 +1,7 @@
+rules_version = '2';
+service cloud.firestore {
+ match /databases/{database}/documents {
+  // Browser writes are disabled until a trusted Supabase->Firebase identity bridge is configured.
+  match /{document=**} { allow read, write: if false; }
+ }
+}

@@ -1,0 +1,97 @@
+import {isBackendConfigured,requireSupabase,unwrap} from "../lib/supabaseClient";
+import {camelize} from "../mappers/case";
+import { v4 as uuidv4 } from "uuid";
+
+import bookPurchases from "../data/bookPurchases";
+
+// سجل ملكية الكتب: منفصل عن طلبات الشراء، فحذف الطلب ما بيلغيش حق الطالب في الكتاب.
+
+export async function getBookPurchases() {
+  if(isBackendConfigured){return (await unwrap(requireSupabase().from("book_purchases").select("*"))).map(camelize);}
+
+  return bookPurchases.map((purchase) => ({ ...purchase }));
+}
+
+/** Preserve purchase evidence when an original book is deleted. */
+export async function getBookPurchaseHistoryByStudentId(studentId) {
+  if (isBackendConfigured) {
+    const rows=await unwrap(requireSupabase().from('book_purchases')
+      .select('id,historical_book_id,book_title,purchased_at')
+      .eq('student_id',studentId).order('purchased_at',{ascending:false}));
+    return rows.map(r=>({id:r.id,bookId:r.historical_book_id,title:r.book_title,purchasedAt:r.purchased_at}));
+  }
+  return bookPurchases.filter(p=>String(p.studentId)===String(studentId))
+    .map(p=>({id:p.id,bookId:p.bookId,title:p.bookTitle||'كتاب تم شراؤه',purchasedAt:p.purchasedAt}));
+}
+
+export async function getPurchasedBookIdsByStudentId(studentId) {
+  if(isBackendConfigured){return (await unwrap(requireSupabase().from("book_purchases").select("historical_book_id").eq("student_id",studentId))).map(r=>r.historical_book_id);}
+
+  return bookPurchases
+    .filter((purchase) => String(purchase.studentId) === String(studentId))
+    .map((purchase) => String(purchase.bookId));
+}
+
+export async function hasBookPurchase(studentId, bookId) {
+  if(isBackendConfigured){const rows=await unwrap(requireSupabase().from("book_purchases").select("id").eq("student_id",studentId).eq("historical_book_id",bookId).limit(1));return rows.length>0;}
+
+  return bookPurchases.some(
+    (purchase) =>
+      String(purchase.studentId) === String(studentId) &&
+      String(purchase.bookId) === String(bookId),
+  );
+}
+
+export async function createBookPurchase({ studentId, bookId, requestId = null }) {
+  if(isBackendConfigured){throw Error("ملكية الكتب تُنشأ فقط عن طريق قبول الطلب على السيرفر");}
+
+  const existing = bookPurchases.find(
+    (purchase) =>
+      String(purchase.studentId) === String(studentId) &&
+      String(purchase.bookId) === String(bookId),
+  );
+
+  if (existing) return { ...existing };
+
+  const purchase = {
+    id: `book-purchase-record-${uuidv4().slice(0, 8)}`,
+    studentId,
+    bookId,
+    requestId,
+    purchasedAt: new Date().toISOString(),
+  };
+
+  bookPurchases.push(purchase);
+
+  return { ...purchase };
+}
+
+export async function deleteBookPurchasesByStudentId(studentId) {
+  if(isBackendConfigured){return (await unwrap(requireSupabase().from("book_purchases").delete().eq("student_id",studentId).select("id"))).length;}
+
+  let count = 0;
+
+  for (let index = bookPurchases.length - 1; index >= 0; index -= 1) {
+    if (String(bookPurchases[index].studentId) === String(studentId)) {
+      bookPurchases.splice(index, 1);
+      count += 1;
+    }
+  }
+
+  return count;
+}
+
+export async function deleteBookPurchasesByBookId(bookId) {
+  if(isBackendConfigured){throw Error("لا يمكن حذف ملكية الطالب عند حذف الكتاب؛ سجل الملكية محفوظ حسب القرار المعتمد");}
+
+  let count = 0;
+
+  for (let index = bookPurchases.length - 1; index >= 0; index -= 1) {
+    if (String(bookPurchases[index].bookId) === String(bookId)) {
+      bookPurchases.splice(index, 1);
+      count += 1;
+    }
+  }
+
+  return count;
+}

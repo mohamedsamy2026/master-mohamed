@@ -1,0 +1,15 @@
+# Supabase function JWT configuration
+[functions.telegram-webhook]
+verify_jwt = false
+
+[functions.telegram-notify]
+verify_jwt = false
+
+[functions.chat-api]
+verify_jwt = true
+
+[functions.delete-student]
+verify_jwt = true
+
+[functions.resolve-login]
+verify_jwt = false

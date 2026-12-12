@@ -1,0 +1,4 @@
+import {createClient} from 'npm:@supabase/supabase-js@2';
+export function adminClient(){const url=Deno.env.get('SUPABASE_URL')!,key=Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;return createClient(url,key,{auth:{persistSession:false}});}
+export async function requireAdmin(req:Request){const token=req.headers.get('Authorization')?.replace(/^Bearer\s+/i,'');if(!token)throw new Error('Unauthenticated');const db=adminClient();const {data:{user},error}=await db.auth.getUser(token);if(error||!user)throw new Error('Unauthenticated');const {data}=await db.from('profiles').select('role').eq('id',user.id).single();if(data?.role!=='admin')throw new Error('Forbidden');return {db,user};}
+export const json=(data:unknown,status=200)=>new Response(JSON.stringify(data),{status,headers:{'Content-Type':'application/json','Cache-Control':'no-store'}});
