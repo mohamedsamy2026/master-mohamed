@@ -1,4 +1,4 @@
-import {isBackendConfigured} from "../lib/supabaseClient";
+import { isBackendConfigured } from "../lib/supabaseClient";
 import { useEffect, useState } from "react";
 import PageLoadState from "./Shared/PageLoadState";
 import { toArabicError } from "../utils/arabicErrors";
@@ -26,7 +26,8 @@ export default function ExamResult() {
   const { examId } = useParams();
   const { state } = useLocation();
   const { profile } = useAuth();
-  const confirmed = state?.confirmedExamId === examId && state.studentId === profile?.id;
+  const confirmed =
+    state?.confirmedExamId === examId && state.studentId === profile?.id;
 
   const [exam, setExam] = useState(undefined);
   const [result, setResult] = useState(null);
@@ -61,7 +62,12 @@ export default function ExamResult() {
         if (cancelled) return;
 
         setResult(studentResult);
-        setExam(currentExam ?? (studentResult ? { id: examId, title: studentResult.title || "اختبار محفوظ" } : null));
+        setExam(
+          currentExam ??
+            (studentResult
+              ? { id: examId, title: studentResult.title || "اختبار محفوظ" }
+              : null),
+        );
       } catch (error) {
         if (cancelled) return;
         setLoadError(toArabicError(error, "تعذر تحميل نتيجة الاختبار."));
@@ -105,7 +111,9 @@ export default function ExamResult() {
 
   const essayCount = hasNewAttempt ? Number(attempt.essayCount) || 0 : 0;
 
-  const hasPendingEssay = hasNewAttempt ? essayCount > 0 : result?.status === 'needs_review';
+  const hasPendingEssay = hasNewAttempt
+    ? essayCount > 0
+    : result?.status === "needs_review";
 
   /*
    * في المحاولة الجديدة:
@@ -147,14 +155,33 @@ export default function ExamResult() {
   // أثناء تحميل بيانات الامتحان والنتيجة
 
   if (exam === undefined || loadError) {
-    return <PageLoadState loading={!loadError} error={loadError && (confirmed ? "تم تسليم الاختبار، وتعذّر تحميل نتيجته الآن." : loadError)} label="جاري تحميل نتيجة الاختبار..." onRetry={() => setRetryKey((n) => n + 1)} className="pt-28" />;
+    return (
+      <PageLoadState
+        loading={!loadError}
+        error={
+          loadError &&
+          (confirmed
+            ? "تم تسليم الاختبار، وتعذّر تحميل نتيجته الآن."
+            : loadError)
+        }
+        label="جاري تحميل نتيجة الاختبار..."
+        onRetry={() => setRetryKey((n) => n + 1)}
+        className="pt-28"
+      />
+    );
   }
 
   // لو مفيش امتحان أصلًا،
   // أو مفيش محاولة جديدة ولا نتيجة قديمة.
 
   if (confirmed && !result) {
-    return <PageLoadState error="تم تسليم الاختبار. لم تظهر نتيجته بعد، جرّب تحديثها." onRetry={() => setRetryKey(n => n + 1)} className="pt-28" />;
+    return (
+      <PageLoadState
+        error="تم تسليم الاختبار. لم تظهر نتيجته بعد، جرّب تحديثها."
+        onRetry={() => setRetryKey((n) => n + 1)}
+        className="pt-28"
+      />
+    );
   }
 
   if ((!exam && !result) || (!attempt && !result)) {
@@ -241,7 +268,9 @@ export default function ExamResult() {
               : "أحسنت! لقد أكملت الاختبار بنجاح."}
           </p>
           {confirmed && state.automatic && (
-            <p className="mb-5 text-sm text-gray-200">عند انتهاء الوقت يعتمد الخادم الإجابات التي وصلته قبل الموعد.</p>
+            <p className="mb-5 text-sm text-gray-200">
+              عند انتهاء الوقت يعتمد الخادم الإجابات التي وصلته قبل الموعد.
+            </p>
           )}
 
           {/* Score */}
@@ -261,7 +290,7 @@ export default function ExamResult() {
           {hasPendingEssay && (
             <div className="mb-7 w-full max-w-lg rounded-xl border border-[#d7a83d]/20 bg-[#071824]/75 px-5 py-4">
               <p className="text-sm font-bold leading-7 text-[#d7a83d]">
-                لديك {essayCount} أسئلة مقالية قيد التصحيح.
+                لديك أسئلة مقالية قيد التصحيح.{" "}
               </p>
 
               <p className="mt-1 text-xs font-bold leading-6 text-white/90">
