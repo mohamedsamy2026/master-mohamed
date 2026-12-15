@@ -8,6 +8,13 @@ type Db = Awaited<ReturnType<typeof requireAdmin>>['db'];
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const nextPhase = { media: 'telegram', telegram: 'legacy', legacy: 'processed', processed: 'auth' } as const;
 
+async function authUserIsMissing(db: Db, id: string) {
+  const { data, error } = await db.auth.admin.getUserById(id);
+  if (error?.code === 'user_not_found') return true;
+  if (error || !data?.user) throw error ?? Error('auth lookup not confirmed');
+  return false;
+}
+
 async function runStep(db: Db, batchId: string | null, studentId: string | null) {
   const { data, error } = await db.rpc('claim_student_cleanup', { p_batch: batchId, p_student: studentId });
   if (error) throw error;
@@ -25,11 +32,11 @@ async function runStep(db: Db, batchId: string | null, studentId: string | null)
     if (profile.error) throw profile.error;
     if (profile.data && profile.data.role !== 'student') {
       await update({ failure: 'role_changed' });
-      return true;
+      return 'failed';
     }
     if (!profile.data && job.phase !== 'auth') {
       await update({ failure: 'profile_missing' });
-      return true;
+      return 'failed';
     }
     switch (job.phase) {
       case 'media': {
@@ -47,6 +54,10 @@ async function runStep(db: Db, batchId: string | null, studentId: string | null)
         return true;
       }
       case 'auth': {
+        if (!profile.data && !await authUserIsMissing(db, id)) {
+          await update({ failure: 'profile_missing' });
+          return 'failed';
+        }
         if (await clearChat(id, 1)) {
           await update({ phase: 'media' });
           return true;
@@ -55,13 +66,12 @@ async function runStep(db: Db, batchId: string | null, studentId: string | null)
         const purge = await db.from('notification_outbox').delete().contains('payload', { student_id: id });
         if (purge.error) throw purge.error;
         if (profile.data) {
-          const result = await db.auth.admin.deleteUser(id);
-          if (result.error && result.error.code !== 'user_not_found') throw result.error;
-        } else {
-          const { data, error } = await db.auth.admin.getUserById(id);
-          if (data?.user || error?.code !== 'user_not_found') {
-            await update({ failure: 'profile_missing' });
-            return true;
+          try {
+            const result = await db.auth.admin.deleteUser(id);
+            if (result.error && result.error.code !== 'user_not_found') throw result.error;
+          } catch (error) {
+            // The Auth write may have succeeded before the response was lost.
+            if (!await authUserIsMissing(db, id)) throw error;
           }
         }
         await update({ done_at: new Date().toISOString() });
@@ -72,8 +82,20 @@ async function runStep(db: Db, batchId: string | null, studentId: string | null)
   } catch (error) {
     logFailure('student_cleanup_step', error);
     await update({ failure: job.phase });
-    return true;
+    return 'failed';
   }
+}
+
+async function runSteps(db: Db, batchId: string | null, studentId: string | null) {
+  const deadline = performance.now() + 15_000;
+  let progressed = false;
+  for (let step = 0; step < 5 && performance.now() < deadline; step++) {
+    const outcome = await runStep(db, batchId, studentId);
+    if (!outcome) break;
+    progressed = true;
+    if (outcome === 'failed') break;
+  }
+  return progressed;
 }
 
 Deno.serve(browserHandler(async req => {
@@ -106,13 +128,10 @@ Deno.serve(browserHandler(async req => {
         const retry = await db.from('student_cleanup_items').update({ failure:null }).eq('student_id',id).is('claim_token',null).is('done_at',null);
         if (retry.error) throw retry.error;
       }
-      const deadline = performance.now() + 15_000;
-      for (let step=0; step<5 && performance.now()<deadline; step++) {
-        if (!await runStep(db,null,id)) break;
-      }
+      const progressed = await runSteps(db, null, id);
       const item = await db.from('student_cleanup_items').select('done_at,failure,telegram_warnings').eq('student_id',id).single();
       if (item.error) throw item.error;
-      return json({ done: Boolean(item.data.done_at), failure:item.data.failure, telegramWarnings:item.data.telegram_warnings });
+      return json({ done: Boolean(item.data.done_at), failure:item.data.failure, telegramWarnings:item.data.telegram_warnings, progressed });
     }
 
     if (!['active','start','step','retry','items'].includes(operation)) return json({ error: 'Invalid operation' },400);
@@ -146,15 +165,10 @@ Deno.serve(browserHandler(async req => {
         .eq('batch_id',batchId).is('claim_token',null).is('done_at',null).not('failure','is',null);
       if (retry.error) throw retry.error;
     }
-    if (operation === 'step') {
-      const deadline = performance.now() + 15_000;
-      for (let step=0; step<5 && performance.now()<deadline; step++) {
-        if (!await runStep(db,batchId,null)) break;
-      }
-    }
+    const progressed = operation === 'step' ? await runSteps(db, batchId, null) : undefined;
     const status = await db.rpc('student_cleanup_status',{p_batch:batchId});
     if (status.error) throw status.error;
-    return json({batch:status.data});
+    return json({batch:status.data, progressed});
   } catch (error) {
     if (error instanceof RequestBodyError) return json({error:error.message},error.status);
     logFailure('student_cleanup',error);

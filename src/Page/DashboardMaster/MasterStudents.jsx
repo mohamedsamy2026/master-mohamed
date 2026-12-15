@@ -1,5 +1,5 @@
 import { toArabicError } from "../../utils/arabicErrors";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import useDebouncedValue from "../../hooks/useDebouncedValue";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
@@ -13,7 +13,7 @@ import MasterSearchFilters from "../../Components/DashboardMaster/Shared/MasterS
 import MasterStatCard from "../../Components/DashboardMaster/Shared/MasterStatCard";
 import MasterStatusBadge from "../../Components/DashboardMaster/Shared/MasterStatusBadge";
 import { deleteAllMasterStudents, deleteMasterStudent, getMasterStudentsPage, getMasterStudentsSummary } from "../../services/masterStudentsService";
-import { advanceStudentCleanup, loadActiveStudentCleanup, studentCleanupRequest } from "../../services/studentCleanupService";
+import { loadActiveStudentCleanup, runStudentCleanupBatch, studentCleanupRequest } from "../../services/studentCleanupService";
 
 const PAGE_SIZE = 20;
 
@@ -32,18 +32,24 @@ export default function MasterStudents() {
   const [summary, setSummary] = useState(null);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState("");
+  const [deletionError, setDeletionError] = useState("");
   const [notice, setNotice] = useState("");
   const [refreshKey, setRefreshKey] = useState(0);
   const [deleteTarget, setDeleteTarget] = useState(null);
   const [isDeleting, setIsDeleting] = useState(false);
   const [batch, setBatch] = useState(null);
   const [itemPage, setItemPage] = useState(null);
+  const deletionRun = useRef(null);
+  const openBatch = batch && batch.done < batch.total ? batch : null;
 
   useEffect(() => {
     let active = true;
-    void loadActiveStudentCleanup().then(value => { if (active && value) setBatch(value); })
-      .catch(() => { if (active) setError("تعذّر قراءة حالة عمليات الحذف السابقة."); });
-    return () => { active = false; };
+    void loadActiveStudentCleanup().then(value => { if (active && value) setBatch(current => current ?? value); })
+      .catch(() => { if (active && !deletionRun.current) setDeletionError("تعذّر قراءة حالة عمليات الحذف السابقة."); });
+    return () => {
+      active = false;
+      deletionRun.current?.abort();
+    };
   }, []);
 
   useEffect(() => {
@@ -89,85 +95,93 @@ export default function MasterStudents() {
     if (!isDeleting) setDeleteTarget(null);
   }, [isDeleting]);
 
-  const confirmDelete = async () => {
-    if (!deleteTarget || isDeleting) return;
+  const runDeletion = async (task) => {
+    if (isDeleting || deletionRun.current) return;
+    const controller = new AbortController();
+    deletionRun.current = controller;
     setIsDeleting(true);
-    setError("");
+    setDeletionError("");
+    setDeleteTarget(null);
     try {
-      if (deleteTarget.type === "all") {
-        const result = await deleteAllMasterStudents();
-        if (result.batch) {
-          setBatch(result.batch);
-          setItemPage(null);
-          setNotice("تم تسجيل قائمة الطلاب المستهدفة. تابع الحذف من لوحة التقدم.");
-        } else setNotice(`تم حذف ${result.deletedStudents} طالبًا.`);
-      } else {
-        const result = await deleteMasterStudent(deleteTarget.student.id);
-        if (result.failure) setError("تعذّر إكمال تنظيف بيانات الطالب. أعد المحاولة لاستكمال الخطوة المتبقية.");
-        else if (!result.done) setNotice("حُفظ تقدم العملية. استخدم حذف الطالب مرة أخرى لاستكمالها.");
-        else setNotice(result.telegramWarnings ? "حُذف الحساب. تعذّر حذف بعض نسخ رسائل Telegram." : "حُذف حساب الطالب.");
-      }
-      setDeleteTarget(null);
-      setPage(1);
-      setRefreshKey((value) => value + 1);
+      await task(controller.signal);
     } catch (deleteError) {
-      setError(toArabicError(deleteError, "تعذر حذف بيانات الطالب."));
-      setDeleteTarget(null);
+      if (!controller.signal.aborted) {
+        setNotice("");
+        setDeletionError(toArabicError(deleteError, "تعذّر متابعة الحذف. يمكن استكماله من آخر خطوة محفوظة."));
+      }
     } finally {
-      setIsDeleting(false);
+      deletionRun.current = null;
+      if (!controller.signal.aborted) {
+        setPage(1);
+        setRefreshKey((value) => value + 1);
+        setIsDeleting(false);
+      }
     }
   };
 
-  const continueBatch = async (retry = false) => {
-    if (!batch || isDeleting) return;
-    setIsDeleting(true);
-    setError("");
+  const completeBatch = (existing, retry) => runDeletion(async (signal) => {
     setItemPage(null);
-    try {
-      let current = retry ? await advanceStudentCleanup("retry", batch.id) : batch;
-      setBatch(current);
-      for (let step = 0; step < 4 && current.pending > 0; step++) {
-        const previous = current;
-        current = await advanceStudentCleanup("step", current.id);
-        setBatch(current);
-        // Avoid spinning if another tab holds a lease or a provider is slow.
-        if (previous.pending === current.pending && previous.done === current.done) break;
-      }
-      setRefreshKey(value => value + 1);
-    } catch (failure) {
-      setError(toArabicError(failure, "تعذّر متابعة الحذف. يمكن استكماله من آخر خطوة محفوظة."));
-    } finally { setIsDeleting(false); }
+    setNotice("جارٍ حذف الطلاب...");
+    const result = existing ? { batch: existing } : await deleteAllMasterStudents({ signal });
+    if (!result.batch) {
+      setNotice(`تم حذف ${result.deletedStudents} طالبًا.`);
+      return;
+    }
+    setBatch(result.batch);
+    const current = await runStudentCleanupBatch(result.batch, { retry, onStatus: setBatch, signal });
+    if (current.failed > 0) {
+      throw new Error("تعذّر حذف بعض الحسابات. يمكنك متابعة العناصر المتبقية من لوحة التقدّم.");
+    }
+    setNotice(`تم حذف ${current.done} طالبًا.`);
+  });
+
+  const confirmDelete = () => {
+    if (!deleteTarget) return;
+    if (deleteTarget.type === "all") return completeBatch(openBatch, true);
+    const studentId = deleteTarget.student.id;
+    return runDeletion(async (signal) => {
+      setNotice("جارٍ حذف حساب الطالب...");
+      const result = await deleteMasterStudent(studentId, { signal });
+      setNotice(result.telegramWarnings ? "حُذف الحساب. تعذّر حذف بعض نسخ رسائل Telegram." : "حُذف حساب الطالب.");
+    });
   };
 
   const showItems = async (state, page = 1) => {
     if (!batch || isDeleting) return;
     setIsDeleting(true);
+    setDeletionError("");
     try {
       const result = await studentCleanupRequest({ operation:"items", batchId:batch.id, state, page });
       setItemPage({ ...result, state });
-    } catch (failure) { setError(toArabicError(failure, "تعذّر قراءة عناصر العملية.")); }
+    } catch (failure) { setDeletionError(toArabicError(failure, "تعذّر قراءة عناصر العملية.")); }
     finally { setIsDeleting(false); }
   };
 
   const gradeOptions = [{ value: "all", label: "كل الصفوف" }, ...(pageData?.gradeOptions ?? []).map((item) => ({ value: item.id, label: item.label }))];
   const rows = pageData?.rows ?? [];
   const pagination = pageData?.pagination ?? { page: 1, pageCount: 0, pageSize: PAGE_SIZE, total: 0 };
+  const deletingAll = deleteTarget?.type === "all";
+  const resumingBatch = deletingAll && openBatch;
+  const batchConfirmation = resumingBatch
+    ? "سيتم استكمال الدفعة الحالية، بما فيها العناصر المتعثرة. لا يمكن التراجع عن حذف الحسابات."
+    : `سيتم حذف ${summary?.totalStudents ?? 0} طالب وكل بياناتهم المرتبطة، بما فيها الاشتراكات والنتائج والطلبات وصلاحيات الدروس. لا يمكن التراجع عن هذا الإجراء.`;
 
   return (
     <div dir="rtl" className="min-h-screen bg-midnight px-4 py-8 sm:px-6 lg:px-10 lg:py-10">
       <div className="mx-auto max-w-[1600px]">
         <div className="mb-5 flex flex-col gap-5 sm:mb-3 sm:flex-row sm:items-start sm:justify-between">
           <MasterPageHeader title="الطلاب" description="إدارة الطلاب وبياناتهم واشتراكاتهم" />
-          {summary?.totalStudents > 0 && (!batch || batch.done === batch.total) && <button type="button" disabled={isDeleting} onClick={() => setDeleteTarget({ type: "all" })} className="inline-flex min-h-11 items-center justify-center gap-2 self-start rounded-xl border border-danger/20 bg-danger/10 px-4 text-sm font-extrabold text-danger transition hover:bg-danger/15"><FontAwesomeIcon icon={faTrashCan} />حذف كل الطلاب</button>}
+          {summary?.totalStudents > 0 && <button type="button" disabled={isDeleting} onClick={() => setDeleteTarget({ type: "all" })} className="inline-flex min-h-11 items-center justify-center gap-2 self-start rounded-xl border border-danger/20 bg-danger/10 px-4 text-sm font-extrabold text-danger transition hover:bg-danger/15"><FontAwesomeIcon icon={faTrashCan} />حذف كل الطلاب</button>}
         </div>
 
         {error && <div role="alert" className="mb-5 rounded-xl border border-danger/20 bg-danger/10 px-4 py-3 text-sm font-bold text-danger">{error}</div>}
+        {deletionError && <div role="alert" className="mb-5 rounded-xl border border-danger/20 bg-danger/10 px-4 py-3 text-sm font-bold text-danger">{deletionError}</div>}
         {batch && <section className="mb-5 space-y-3 rounded-xl border border-white/10 p-4 text-sm text-white">
           <p role="status">تم حذف {batch.done} من {batch.total}، المتبقي {batch.pending}، تعذّر {batch.failed}.</p>
           {batch.telegramWarnings > 0 && <p className="text-gold">نسخ Telegram التي تعذّر حذفها: {batch.telegramWarnings}.</p>}
           <div className="flex flex-wrap gap-4">
-            {batch.pending > 0 && <button type="button" disabled={isDeleting} onClick={() => void continueBatch()} className="text-gold">استكمال الحذف</button>}
-            {batch.failed > 0 && <button type="button" disabled={isDeleting} onClick={() => void continueBatch(true)} className="text-gold">إعادة محاولة العناصر المتعثرة</button>}
+            {batch.pending > 0 && !isDeleting && <button type="button" onClick={() => void completeBatch(batch, false)} className="text-gold">استكمال الحذف</button>}
+            {batch.failed > 0 && !isDeleting && <button type="button" onClick={() => void completeBatch(batch, true)} className="text-gold">إعادة محاولة العناصر المتعثرة</button>}
             {batch.done > 0 && <button type="button" disabled={isDeleting} onClick={() => void showItems("done")} className="text-gold">عرض المكتملة</button>}
             {batch.failed > 0 && <button type="button" disabled={isDeleting} onClick={() => void showItems("failed")} className="text-gold">عرض المتعثرة</button>}
           </div>
@@ -238,9 +252,9 @@ export default function MasterStudents() {
 
       <MasterConfirmModal
         isOpen={Boolean(deleteTarget)}
-        title={deleteTarget?.type === "all" ? "حذف كل الطلاب نهائيًا؟" : "حذف الطالب نهائيًا؟"}
-        message={deleteTarget?.type === "all" ? "سيتم حذف " + (summary?.totalStudents ?? 0) + " طالب وكل بياناتهم المرتبطة، بما فيها الاشتراكات والنتائج والطلبات وصلاحيات الدروس. لا يمكن التراجع عن هذا الإجراء." : "سيتم حذف " + (deleteTarget?.student?.name ?? "الطالب") + " وكل بياناته المرتبطة، بما فيها الاشتراكات والنتائج والطلبات وصلاحيات الدروس. لا يمكن التراجع عن هذا الإجراء."}
-        confirmLabel="حذف نهائي"
+        title={resumingBatch ? "استكمال حذف الطلاب؟" : deletingAll ? "حذف كل الطلاب نهائيًا؟" : "حذف الطالب نهائيًا؟"}
+        message={deletingAll ? batchConfirmation : "سيتم حذف " + (deleteTarget?.student?.name ?? "الطالب") + " وكل بياناته المرتبطة، بما فيها الاشتراكات والنتائج والطلبات وصلاحيات الدروس. لا يمكن التراجع عن هذا الإجراء."}
+        confirmLabel={resumingBatch ? "استكمال الحذف" : "حذف نهائي"}
         isDanger
         isLoading={isDeleting}
         onConfirm={confirmDelete}

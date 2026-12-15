@@ -43,7 +43,9 @@ function memoryTable(state,table) {
     if(action==="upsert") {
       for(const candidate of Array.isArray(payload)?payload:[payload]) {
         const existing = candidate.student_id && rows.find(row=>row.student_id===candidate.student_id&&row.message_id===candidate.message_id);
-        if(!existing) rows.push({...candidate,phase:candidate.phase??"send",attempts:0,claim_token:null});
+        if(!existing) rows.push(table==="student_cleanup_items"
+          ? {phase:"media",done_at:null,failure:null,telegram_warnings:0,claim_token:null,...candidate}
+          : {...candidate,phase:candidate.phase??"send",attempts:0,claim_token:null});
       }
     } else if(action==="update") { for(const row of matches) Object.assign(row,payload); }
     else if(action==="delete") { state.tables[table]=rows.filter(row=>!matches.includes(row)); }
@@ -53,6 +55,7 @@ function memoryTable(state,table) {
   return {
     select(){return this;},eq(k,v){filters.push(row=>row[k]===v);return this;},
     is(k,v){filters.push(row=>row[k]===v);return this;},
+    not(k,op,v){assert.equal(op,"is");filters.push(row=>row[k]!==v);return this;},
     contains(k,v){filters.push(row=>Object.entries(v).every(([name,value])=>row[k]?.[name]===value));return this;},
     update(value){action="update";payload=value;return this;},
     upsert(value){action="upsert";payload=value;return this;},
@@ -68,7 +71,20 @@ function setup() {
   state.db={
     auth:{
       getUser:async token=>ok({user:state.tables.profiles.some(x=>x.id===token)?{id:token}:null}),
-      admin:{deleteUser:async id=>{state.deleted=id;return ok({});},
+      admin:{
+        deleteUser:async id=>{
+          if (state.failDelete) return {data:null,error:new Error("synthetic auth deletion unavailable")};
+          state.deleted=id;
+          (state.authDeletes ??= []).push(id);
+          state.tables.profiles=state.tables.profiles.filter(row=>row.id!==id);
+          if (state.loseDeleteResponse) throw new TypeError("synthetic lost Auth response");
+          return ok({});
+        },
+        getUserById:async id=>{
+          if (state.failAuthLookup) return {data:null,error:new Error("synthetic Auth lookup unavailable")};
+          if (state.authWithoutProfile===id || state.tables.profiles.some(row=>row.id===id)) return ok({user:{id}});
+          return {data:null,error:{code:"user_not_found"}};
+        },
         updateUserById:async (id, attrs)=>{
           (state.authUpdates ??= []).push([id,attrs]);
           const profile=state.tables.profiles.find(row=>row.id===id);
@@ -91,10 +107,17 @@ function setup() {
         return ok([job]);
       }
       if(func==="claim_student_cleanup") {
-        const row=state.tables.student_cleanup_items?.find(item=>item.student_id===args.p_student&&!item.done_at&&!item.failure);
+        const row=state.tables.student_cleanup_items?.find(item=>
+          (args.p_student ? item.student_id===args.p_student : item.batch_id===args.p_batch) &&
+          !item.done_at && !item.failure && !item.claim_token);
         if(!row)return ok([]);
         Object.assign(row,{claim_token:"fake-cleanup-claim"});
         return ok([row]);
+      }
+      if(func==="student_cleanup_status") {
+        const rows=state.tables.student_cleanup_items.filter(item=>item.batch_id===args.p_batch);
+        return ok({id:args.p_batch,total:rows.length,done:rows.filter(item=>item.done_at).length,
+          failed:rows.filter(item=>item.failure).length,pending:rows.filter(item=>!item.done_at&&!item.failure).length});
       }
       if(func==="acquire_notification_worker") return ok("synthetic-fixture-lease");
       if(func==="claim_notification_jobs") return ok(state.notices??[]);
@@ -195,16 +218,71 @@ test("notification worker retries a provider cooldown, skips stale records and r
 test("student removal pauses for failed media and resumes without claiming success early",async()=>{
   const state=setup();
   state.failMedia=true;
-  state.tables.student_cleanup_items=[{student_id:a,phase:"media",failure:null,done_at:null,telegram_warnings:0}];
   assert.equal((await call("delete-student",{studentId:a},{Authorization:admin})).status,409);
   assert.equal(state.rpcCalls.length,0);
   assert.equal((await call("delete-student",{operation:"single",studentId:a},{Authorization:b})).status,403);
   const attempt=await call("delete-student",{operation:"single",studentId:a},{Authorization:admin});
-  assert.deepEqual(await attempt.json(),{done:false,failure:"media",telegramWarnings:0});
+  assert.deepEqual(await attempt.json(),{done:false,failure:"media",telegramWarnings:0,progressed:true});
   assert.equal(state.deleted,undefined);
   state.failMedia=false;
   const resumed=await call("delete-student",{operation:"single",studentId:a,retry:true},{Authorization:admin});
   assert.equal((await resumed.json()).done,true);
   assert.equal(state.deleted,a);
   assert.equal((await (await call("delete-student",{operation:"single",studentId:a,retry:true},{Authorization:admin})).json()).done,true);
+});
+
+test("student removal confirms an Auth deletion after a lost reply and never deletes twice",async()=>{
+  const state=setup();
+  state.loseDeleteResponse=true;
+  state.tables.student_cleanup_items=[{student_id:a,phase:"auth",failure:null,done_at:null,telegram_warnings:0}];
+  const remove=()=>call("delete-student",{operation:"single",studentId:a,retry:true},{Authorization:admin});
+
+  assert.deepEqual(await (await remove()).json(),{done:true,failure:null,telegramWarnings:0,progressed:true});
+  assert.deepEqual(await (await remove()).json(),{done:true,failure:null,telegramWarnings:0,progressed:false});
+  assert.deepEqual(state.authDeletes,[a]);
+  assert.ok(state.tables.profiles.some(row=>row.id===b));
+});
+
+test("student removal keeps uncertain Auth operations retryable and protects users without a student profile",async()=>{
+  const state=setup();
+  state.failDelete=true;
+  state.failAuthLookup=true;
+  state.tables.student_cleanup_items=[{student_id:a,phase:"auth",failure:null,done_at:null,telegram_warnings:0}];
+  const remove=()=>call("delete-student",{operation:"single",studentId:a,retry:true},{Authorization:admin});
+  assert.deepEqual(await (await remove()).json(),{done:false,failure:"auth",telegramWarnings:0,progressed:true});
+  assert.equal(state.authDeletes,undefined);
+
+  state.tables.profiles=state.tables.profiles.filter(row=>row.id!==a);
+  state.failAuthLookup=false;
+  state.authWithoutProfile=a;
+  assert.deepEqual(await (await remove()).json(),{done:false,failure:"profile_missing",telegramWarnings:0,progressed:true});
+  assert.equal(state.authDeletes,undefined);
+  state.authWithoutProfile=null;
+  assert.deepEqual(await (await remove()).json(),{done:true,failure:null,telegramWarnings:0,progressed:true});
+  assert.equal(state.authDeletes,undefined);
+});
+
+test("batch removal distinguishes progress, completion and failed items, then retries only failures",async()=>{
+  const state=setup();
+  state.failMedia=b;
+  state.tables.student_cleanup_items=[
+    {student_id:a,batch_id:mid,phase:"telegram",failure:null,done_at:null,telegram_warnings:0,claim_token:null},
+    {student_id:b,batch_id:mid,phase:"media",failure:null,done_at:null,telegram_warnings:0,claim_token:null},
+  ];
+  for(let id=1;id<=15;id++) state.docs.set(`telegram_ref/${a}/messages/${id}`,{id:String(id),chatId:"801"});
+  const step=()=>call("delete-student",{operation:"step",batchId:mid},{Authorization:admin});
+  const first=await (await step()).json();
+  assert.deepEqual(first,{batch:{id:mid,total:2,done:0,failed:0,pending:2},progressed:true});
+  assert.equal(state.authDeletes,undefined);
+  const partial={id:mid,total:2,done:1,failed:1,pending:0};
+  assert.deepEqual(await (await step()).json(),{batch:partial,progressed:true});
+  assert.deepEqual(await (await step()).json(),{batch:partial,progressed:false});
+  assert.deepEqual(state.authDeletes,[a]);
+  assert.ok(state.tables.profiles.some(row=>row.id===b));
+
+  state.failMedia=false;
+  const retry=await call("delete-student",{operation:"retry",batchId:mid},{Authorization:admin});
+  assert.deepEqual((await retry.json()).batch,{id:mid,total:2,done:1,failed:0,pending:1});
+  assert.deepEqual(await (await step()).json(),{batch:{id:mid,total:2,done:2,failed:0,pending:0},progressed:true});
+  assert.deepEqual(state.authDeletes,[a,b]);
 });

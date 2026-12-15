@@ -19,9 +19,10 @@ export async function createDoc(path,value) {
   return getDoc(path);
 }
 export async function delDoc(path) { state().docs.delete(path); }
-export async function listDocs(path) {
+export async function listDocs(path, pageSize=40) {
   const depth=path.split("/").length+1;
-  return {items:[...state().docs].filter(([key])=>key.startsWith(path+"/")&&key.split("/").length===depth).map(([,v])=>v),nextPageToken:""};
+  const items=[...state().docs].filter(([key])=>key.startsWith(path+"/")&&key.split("/").length===depth).map(([,v])=>v);
+  return {items:items.slice(0,pageSize),nextPageToken:items.length>pageSize?"fixture-page":""};
 }
 export async function recentMessages(uid,cursor,summary,keepChanges) {
   state().readOwners.push(uid);
@@ -30,7 +31,7 @@ export async function recentMessages(uid,cursor,summary,keepChanges) {
   return {messages:items.filter(row=>cursor==null||row.sequence>cursor),cursor:state().sequence,reset:cursor==null,hasMore:false};
 }
 export async function clearChat(uid) {
-  if(state().failMedia) throw Error("synthetic provider unavailable");
+  if(state().failMedia===true || state().failMedia===uid) throw Error("synthetic provider unavailable");
   let removed=0;
   for(const path of state().docs.keys()) if(path.startsWith(`chats/${uid}/messages/`)){
     state().docs.delete(path);removed++;

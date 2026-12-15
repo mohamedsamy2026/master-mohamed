@@ -1,6 +1,6 @@
 import {isBackendConfigured,requireSupabase,unwrap} from "../lib/supabaseClient";
 import { adminRpcPageResult, callOptionalAdminRpc, getAdminCachedRead } from "../lib/adminRpc";
-import { advanceStudentCleanup } from "./studentCleanupService";
+import { advanceStudentCleanup, runSingleStudentCleanup } from "./studentCleanupService";
 import {
   getStudents,
   getStudentById,
@@ -345,17 +345,18 @@ async function deleteStudentRecords(studentId) {
   return counts.reduce((total, count) => total + count, 0);
 }
 
-export async function deleteMasterStudent(studentId) {
+export async function deleteMasterStudent(studentId, { signal } = {}) {
+  // The cleanup record can confirm a previous deletion after the profile is gone.
+  if (isBackendConfigured) return runSingleStudentCleanup(studentId, { signal });
   const student = await getStudentById(studentId);
   if (!student) throw new Error("الطالب غير موجود.");
-  if(!isBackendConfigured)await deleteStudentRecords(studentId);
-  const result = await deleteStudent(studentId);
-  return { id: student.id, name: student.name, done: !isBackendConfigured || result.done,
-    failure: result?.failure, telegramWarnings: result?.telegramWarnings ?? 0 };
+  await deleteStudentRecords(studentId);
+  await deleteStudent(studentId);
+  return { id: student.id, name: student.name, done: true, telegramWarnings: 0 };
 }
 
-export async function deleteAllMasterStudents() {
-  if (isBackendConfigured) return { batch: await advanceStudentCleanup("start") };
+export async function deleteAllMasterStudents({ signal } = {}) {
+  if (isBackendConfigured) return { batch: await advanceStudentCleanup("start", undefined, { signal }) };
   const students = await getStudents();
   let relatedRecordsDeleted = 0;
   for (const student of students) relatedRecordsDeleted += await deleteStudentRecords(student.id);

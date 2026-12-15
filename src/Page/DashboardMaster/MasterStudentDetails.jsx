@@ -1,6 +1,6 @@
 import { toArabicError } from "../../utils/arabicErrors";
 import { GOVERNORATES, getGovernorateLabel } from "../../utils/governorates";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import {
@@ -80,6 +80,7 @@ export default function MasterStudentDetails() {
   const [isDeleting, setIsDeleting] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [error, setError] = useState("");
+  const deletionRun = useRef(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -105,6 +106,7 @@ export default function MasterStudentDetails() {
     loadDetails();
     return () => {
       cancelled = true;
+      deletionRun.current?.abort();
     };
   }, [studentId]);
 
@@ -137,18 +139,20 @@ export default function MasterStudentDetails() {
   };
 
   const confirmDelete = async () => {
-    if (isDeleting) return;
+    if (isDeleting || deletionRun.current) return;
+    const controller = new AbortController();
+    deletionRun.current = controller;
     setIsDeleting(true);
     setError("");
     try {
-      const result = await deleteMasterStudent(studentId);
-      if (!result.done) throw new Error(result.failure ? "تعذّر إكمال التنظيف. أعد المحاولة لاستكماله." : "حُفظ تقدم الحذف. أعد المحاولة لاستكماله.");
-      navigate("/dashboard-master/students", { replace: true });
+      await deleteMasterStudent(studentId, { signal: controller.signal });
+      if (!controller.signal.aborted) navigate("/dashboard-master/students", { replace: true });
     } catch (deleteError) {
-      setError(toArabicError(deleteError, "تعذر حذف بيانات الطالب."));
-      setDeleteOpen(false);
+      if (!controller.signal.aborted) setError(toArabicError(deleteError, "تعذر حذف بيانات الطالب."));
     } finally {
+      deletionRun.current = null;
       setIsDeleting(false);
+      setDeleteOpen(false);
     }
   };
 
