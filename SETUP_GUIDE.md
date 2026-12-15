@@ -1,98 +1,77 @@
-# دليل الربط خطوة بخطوة — منصة الغازي
+# دليل تشغيل وصيانة منصة الغازي في التاريخ
 
-هذا الدليل خاص بربط **نسخة تجريبية جديدة وفارغة**. لا تنفذ أوامر حذف/إعادة ضبط على قاعدة إنتاجية، ولا تنشر مفاتيحك في المحادثات أو داخل Git أو الكود الأمامي. راجع `README-START-HERE.md` و`IMPLEMENTATION_STATUS.md` أولًا.
+ابدأ من [بنية المشروع](README.md) و[حالة الإصدار](IMPLEMENTATION_STATUS.md). نفّذ إجراءات التطوير في مشروع معزول. يتولى مالك الحساب خطوات الإنتاج المجدولة بعد التحقق من الهدف والنسخة الاحتياطية.
 
-## أ. تجهيز جهاز Windows
+## تشغيل التطوير على Windows
 
-1. افتح فولدر `alghazi` في VS Code، ثم `Terminal > New Terminal`.
-2. شغّل `node -v` و`npm -v`.
-3. ثبّت التبعيات من ملف القفل الحالي باستخدام `npm ci`.
-4. شغّل `npm test` ثم `npm run lint` و`npm run check:preflight`. هذه فحوص محلية ولا تختبر الاتصال بالخدمات.
-5. أنشئ Build نظيفًا بالإعدادات الصحيحة عند مرحلة إصدار الواجهة؛ نشر Vercel مؤجل إلى نهاية المشروع.
-6. أعد إعدادات البيئة محليًا عند الحاجة، ولا تشارك قيمها. لا تنسخ إعدادات الإدارة إلى ملف يقرأه Vite.
-
-## ب. إنشاء Supabase تجريبي
-
-1. افتح https://supabase.com/dashboard ثم أنشئ `New project` في مساحة حسابك، وكلمة مرور قاعدة بيانات قوية، ومنطقة ملائمة.
-2. من إعدادات المشروع افتح قسم API/Connect وانسخ Project URL و**المفتاح العام anon/publishable المناسب للكود** إلى `.env.local`:
-
-```env
-VITE_SUPABASE_URL=https://YOUR-PROJECT.supabase.co
-VITE_SUPABASE_ANON_KEY=YOUR-PUBLIC-ANON-KEY
-VITE_CLOUDINARY_CLOUD_NAME=YOUR-CLOUD-NAME
-```
-
-3. ثبّت Supabase CLI بالطريقة المدعومة في موقع Supabase. من Terminal شغّل `supabase login`، ثم `supabase link --project-ref YOUR_DEV_PROJECT_REF`.
-4. راجع جميع ملفات `supabase/migrations/` بالترتيب الرقمي؛ عددها قد يزيد مع تحديث المشروع. **لا تُطبقها على مشروع موجود به جداول بنفس الأسماء**.
-5. بعد التأكد من مشروع DEV الفارغ نفّذ `supabase db push` وراجع تقرير CLI. إذا فشل Migration واحد، أصلح السبب قبل تشغيل الباقي. ملف `supabase/seed.sql` يُطبق يدويًا في SQL Editor أو عبر أدوات ترحيل بيانات مناسبة؛ `seed_demo.sql` اختياري و**لا يضيف طلابًا وهميين**.
-6. من `Authentication > Providers` فعّل Email/Password واضبط تأكيد البريد بما يتفق مع بيئة التجربة، ثم `Authentication > URL Configuration` اضبط Site URL وRedirect URLs الخاصة بالموقع والتجربة.
-7. سجّل حساب المدرس مرة واحدة عبر صفحة Signup أو إنشاء المستخدم من لوحة Supabase. بعد التأكد من الـAuth UUID من لوحة Authentication، نفّذ في SQL Editor **على DEV فقط**:
-
-```sql
-update public.profiles set role = 'admin'
-where id = 'PUT_THE_REAL_ADMIN_AUTH_UUID_HERE';
-```
-
-8. أنشئ طالبين للتجربة، ولا تختبر العمليات الإدارية بحساب الطالب. راجع سياسات `RLS` قبل الانتقال للخدمات الخارجية.
-
-## ج. Edge Functions وأسرار الخدمة
-
-1. انسخ `.env.secrets.example` إلى `.env.secrets` ثم املأ **القيم الحقيقية على جهازك فقط**؛ لا تشارك الملف ولا ترفعه إلى Git. لا تضع أي متغير `SUPABASE_` داخله؛ توفر Supabase القيم الخاصة بها لوظائف Edge.
-2. ارفع الأسرار: `supabase secrets set --env-file .env.secrets` بعد التأكد أن CLI مربوط بـ**DEV**.
-3. انشر الوظائف بالترتيب الذي يناسب متطلبات تجربتك:
+1. استخدم Node.js 24 كما في بيئة الاختبارات النهائية، مع npm وGit. ثبّت Supabase CLI وPostgreSQL 17 عند الحاجة إلى الترحيلات وفحوص التكامل.
+2. من جذر المشروع نفّذ أوامر التثبيت والتشغيل. ضع عنوان مشروع Supabase التجريبي والمفتاح العام المناسب في `VITE_SUPABASE_URL` و`VITE_SUPABASE_ANON_KEY` ضمن إعدادات الواجهة المحلية. ضع بيانات الخادم في Supabase Edge Secrets أو مخزن أسرار مخصص. يضم Vite متغيرات `VITE_*` في حزمة المتصفح.
+3. إذا احتجت إلى مشروع Supabase تجريبي كامل، ابدأ بمشروع فارغ، وراجع الترحيلات ثم طبّقها بالترتيب. استخدم `supabase/seed.sql` للبيانات المرجعية عند الحاجة، و`supabase/seed_demo.sql` في DEV فقط. أنشئ حسابات الاختبار وأسنِد دور المستر إلى الحساب المقصود من جلسة إدارية موثوقة بعد مطابقة هويته. اختبر بصلاحيات زائر وطالبين ومستر.
 
 ```powershell
-supabase functions deploy resolve-login
-supabase functions deploy delete-student
-supabase functions deploy cloudinary-sign
-supabase functions deploy cloudinary-delete
-supabase functions deploy chat-api
-supabase functions deploy telegram-webhook
-supabase functions deploy telegram-notify
-supabase functions deploy storage-usage
+npm ci
+npm run dev
+npm test
+npm run test:final:edge
+npm run lint
+npm run check:preflight
+npm run build
 ```
 
-4. راجع `supabase/config.toml`: Telegram webhook والوظيفة المجدولة لهما secret headers خاصة؛ وظائف المستخدمين يجب أن تستخدم مصادقة Supabase JWT.
-5. تحقق أن `PUBLIC_SITE_URL` عنوان موقعك الصحيح وبدون `/` زائد أو مسار داخلي. ستُستخدم هذه القيمة لروابط Telegram المباشرة.
+لتشغيل PostgreSQL محليًا على `127.0.0.1` ببيانات اصطناعية، غيّر مسار الأدوات إذا اختلف على جهاز الصيانة.
 
-## د. Cloudinary
+```powershell
+node scripts/final-dev.mjs integration --pg-bin 'F:\postgresql17\pgsql\bin'
+node scripts/final-dev.mjs administration --pg-bin 'F:\postgresql17\pgsql\bin'
+node scripts/final-dev.mjs backup --pg-bin 'F:\postgresql17\pgsql\bin'
+```
 
-1. افتح https://cloudinary.com وسجل الدخول أو أنشئ Cloud.
-2. انسخ Cloud Name إلى `.env.local` و`.env.secrets` حسب الأسماء المحددة، وضع `CLOUDINARY_API_KEY` و`CLOUDINARY_API_SECRET` في `.env.secrets` **فقط**.
-3. أعِد نشر Edge Functions الخاصة بالصور عند تغيير أسرارها؛ جرّب صورة كورس مضغوطة، استبدلها ثم تحقق من حذف النسخة القديمة ضمن حدود الخدمة.
+## إعداد الخدمات
 
-## هـ. Firebase Chat وStorage
+| الخدمة | نقاط التشغيل |
+| --- | --- |
+| Supabase Auth | فعّل مسار البريد وكلمة المرور، واضبط `Site URL` و`Redirect URLs` بما يطابق دومين كل بيئة ومسار استعادة كلمة المرور. اختبر الاستعادة من رسالة بريد فعلية قبل اعتماد تغييرات الدومين. |
+| Edge Functions | راجع `supabase/config.toml` ومسارات الاستدعاء. وظائف الطالب والمستر تتحقق من الهوية والصلاحيات. يُحمى `telegram-webhook` و`telegram-notify` بمصادقة خاصة بالخدمة. اضبط `BROWSER_ALLOWED_ORIGINS` و`PUBLIC_SITE_URL` على النطاقات المعتمدة. |
+| Firestore | استخدم حساب خدمة بصلاحيات خادمية محدودة. راجع `firebase/firestore.rules` و`firebase/storage.rules`. استخدم إعدادات مشروع DEV منفصلة حتى تبقى المحادثات التجريبية في بيئتها. إذا فعّلت مؤشر Firebase Storage الاختياري، راجع تفعيل Cloud Monitoring وصلاحية القراءة لحساب الخدمة على المشروع المعني. |
+| Cloudinary | اضبط إعدادات الحساب على الخادم. اختبر رفع صور المحتوى الموقّع وقراءة مرفقات الشات الخاصة وحذفها في DEV. |
+| Telegram | راجع هوية البوت والمستر، ووجهة Webhook وتطابق سرها، ومهمة Cron الحالية في Supabase. تحقق من آخر تشغيل ومن تسليم إشعار اختباري في البيئة المناسبة. تجنّب إنشاء مهمة ثانية لنفس العامل. احتفظ بجدولة Cron وإعدادات Vault في جرد تشغيل آمن وبقيمها في مخزن الأسرار. |
+| Drive وYouTube | راجع مشاركة الكتب والمرفقات ومقاطع الدروس من الحساب المالك. للكتاب الإلكتروني استخدم رابط ملف Drive، واضبط وصول المستفيدين واختبر التنزيل والمتابعة إلى Drive. إذا فُعّل قياس مساحة Drive، فاحتفظ بتفويض OAuth للقياس على الخادم وبأقل نطاق قراءة يلزم. يستمر تنزيل الكتب حسب صلاحيات مشاركة الملفات. |
+| Vercel | راجع مشروع الإنتاج والدومين وHTTPS ومسارات SPA ومتغيرات البناء العامة في البيئة الصحيحة. استخدم مشروعًا أو إعدادات منفصلة للمعاينة، مع الحفاظ على `vercel.json` وملفات الفهرسة. |
 
-1. افتح https://console.firebase.google.com ، أنشئ Project وفَعّل Firestore Database وCloud Storage. قد تتطلب Storage إعداد الفوترة حسب سياسة Firebase الحالية.
-2. من Google Cloud IAM أنشئ Service Account مخصصًا للخدمة، وأعطه أقل صلاحيات لازمة لقراءة وكتابة مستندات Firestore وملفات Bucket. احتفظ ببيانات البريد والمفتاح الخاص خارج Git.
-3. ضع `FIREBASE_PROJECT_ID`, `FIREBASE_STORAGE_BUCKET`, `FIREBASE_CLIENT_EMAIL`, `FIREBASE_PRIVATE_KEY` في **Supabase Edge Secrets فقط**. عند إدخال Private Key احتفظ بفواصل الأسطر الصحيحة أو صيغة `\\n` المقبولة بالكود.
-4. انشر `firebase/firestore.rules` و`firebase/storage.rules` عبر Firebase Console أو Firebase CLI؛ هي قواعد **Deny All** للمتصفح عن قصد؛ وظيفة `chat-api` تحقق Supabase JWT ثم تنفذ عمليات Firebase REST من الخادم. لا تضع مفتاح Service Account في Vite.
-5. جرّب دخول طالبين مختلفين وإرسال نص وصورة، وتأكد أن المحادثة لا تُقرأ بحساب طالب آخر؛ اختبر حذف المحادثات والصور.
-6. لعرض **حجم Firebase Storage فقط** عبر `storage-usage`: فعّل Cloud Monitoring API ومنح Service Account دور قراءة القياسات (Monitoring Viewer) في المشروع. قد يتأخر ظهور الأرقام؛ Firestore والحصص الأخرى تحتاج Firebase Console.
+الوظائف التسع هي `resolve-login` و`delete-student` و`cloudinary-sign` و`cloudinary-delete` و`chat-api` و`telegram-webhook` و`telegram-notify` و`storage-usage` و`student-account-status`. يستخدم دخول الواجهة مسار البريد الإلكتروني الحالي.
 
-## و. بوت Telegram وردود المدرس
+## إصدار تحديث أو التراجع عنه
 
-1. افتح Telegram وابحث عن `@BotFather`، واستخدم `/newbot` لإنشاء بوت واحفظ `TELEGRAM_BOT_TOKEN` في Edge Secrets فقط.
-2. من حساب المدرس افتح البوت وأرسل `/start`. احصل على `chat_id` و`user_id` الخاصين بحساب المدرس بواسطة أدوات Telegram Bot API المسموح بها. لا تنشر هذه القيم في الواجهة.
-3. ضع `TELEGRAM_ADMIN_CHAT_ID`, `TELEGRAM_ADMIN_USER_ID` وباقي أسرار Telegram في `.env.secrets`. أنشئ `TELEGRAM_WEBHOOK_SECRET` عشوائيًا ثم أعد نشر الوظائف.
-4. نفذ `setWebhook` لبوت Telegram على URL وظيفة `telegram-webhook` المنشورة؛ مرر `secret_token` المطابق لـ`TELEGRAM_WEBHOOK_SECRET`. لا تضع Bot Token في المتصفح أو صفحات React.
-5. اختبر طالبًا يرسل نصًا وصورة، ورد المدرس على **رسالة الطالب باستخدام Reply** وعلى **زر الرد على الطالب**، ثم تحقق أن الرد وصل للطالب الصحيح فقط.
-6. وفق نتائج الاختبارات الحية السابقة التي أبلغ عنها صاحب المشروع، Telegram Cron يعمل حاليًا. لا تعِد إنشاء الجدولة أو تغيير أسرار الإنتاج أثناء الإعداد المحلي. إعداد الجدولة التشغيلي غير محفوظ كـmigration محلية؛ يجب تحديد التغييرات الفعلية وحفظها محليًا بعد مراجعتها، دون تخمين محتواها أو تسجيل قيم الأسرار.
+1. ثبّت مرجع الإصدار المستهدف وسجّل نشر Vercel السابق. راجع [قائمة الاستلام](docs/DELIVERY_CHECKLIST.md) وخذ النسخ اللازمة قبل تغيير البيانات.
+2. اختبر الترحيلات والوظائف والواجهة في DEV. عاين الترحيلات المعلّقة في المشروع المقصود باستخدام `supabase db push --remote --dry-run`. طبّق الترحيلات الجديدة المراجَعة فقط، بالترتيب، ثم انشر وظائف Edge المتغيرة، ثم ابنِ الواجهة بإعدادات الإنتاج وانشرها على Vercel.
+3. أعد فحوص الدخول واستعادة كلمة المرور، والدفع، وتسليم الامتحان وتصحيحه، والحذف، والشات والإشعارات بعد أي إصدار يؤثر عليها. راجع سجلات العامل والرسائل المتعثرة وواجهات قياس الخدمة.
+4. عند طارئ في الواجهة، استخدم Instant Rollback إلى إصدار Vercel المتوافق مع دوال الدفع والبيانات الحالية. تبقى ترحيلات Supabase منفصلة، وتعالج بتعديل لاحق مدروس يحفظ البيانات والعمليات اللاحقة ويُبقي استدعاء مسارات الدفع القديمة محجوبًا. [التراجع في Vercel](https://vercel.com/docs/instant-rollback)
 
-## ز. Google Drive وYouTube
+## النسخ الاحتياطية والاستعادة
 
-1. ارفع ملفات PDF إلى Drive واحفظ روابطها عبر لوحة المدرس بعد ضبط المشاركة المطلوبة. لا تنسَ أن مشاركة الرابط قد تسمح للطالب بإعادة نشره.
-2. ارفع الفيديوهات على YouTube بإعداد Unlisted واحفظ روابطها في الدروس. لا يمكن إخفاء رابط فيديو مسموح للطالب بمشاهدته عن أدوات المتصفح بشكل مضمون.
-3. إذا أردت قراءة مساحة Drive: أنشئ OAuth Client في Google Cloud وفعّل Drive API، واسمح بنطاق قراءة `drive.metadata.readonly` أو ما يلزم حسب سياسة Google. أجرِ موافقة OAuth داخل متصفحك، وضع `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REFRESH_TOKEN` في Edge Secrets فقط. انتبه لاحتمال انتهاء صلاحية Refresh Token في وضع اختبار OAuth.
-4. لا ترفع ملف OAuth credentials أو Token أو Service Account إلى ZIP مشترك.
+### PostgreSQL وSupabase
 
-## ح. الاختبار قبل الإنتاج
+1. في خطة Supabase Free، صدّر نسخة من الأدوار والمخطط والبيانات بانتظام وقبل التغييرات المهمة. يستخدم المسؤول اتصالًا مصرحًا به، ويُمرر عنوانه من مخزن الأسرار الخاص به. احفظ الناتج خارج المستودع في مكان مشفّر ومقيّد الوصول مع تاريخ النسخة ومعرّف الإصدار. [نسخ قاعدة البيانات](https://supabase.com/docs/guides/platform/backups)
+2. استخدم مثال التصدير من مجلد آمن. يشير `$backupSourceConnection` إلى عنوان الاتصال الذي يحصل عليه المسؤول بشكل خاص، دون نسخه في التوثيق أو سجل الأوامر.
 
-- تحقق من أمان RLS بحساب زائر وطالب A وطالب B وحساب المدرس.
-- جرّب رصيد كل امتحان ومرة تقديم واحدة، ولاحظ عدم إرسال الإجابات الصحيحة للواجهة قبل التصحيح.
-- جرّب حذف امتحان وكورس وسؤال ثم التأكد من **بقاء ملخص النتيجة**؛ وحذف كتاب ثم **بقاء سجل ملكيته للطالب**.
-- جرّب تغيير كلمة مرور المدرس والحذف الجماعي للشات والصور ومحاولة إزالة نسخ Telegram المتاحة.
-- نفذ اختبارات تحميل تدريجية ولا تفترض أن الخطة المجانية تسمح بعدد غير محدود من المستخدمين.
-- بعد إغلاق فحوص DEV، أنشئ Build نظيفًا بإعدادات البيئة الصحيحة، ثم انشر الواجهة على Vercel في نهاية المشروع وبعد موافقة صاحب المشروع. راجع إعدادات Auth Redirect URLs و`PUBLIC_SITE_URL` ودومين CORS دون مشاركة قيم الأسرار.
+```powershell
+supabase db dump --remote="$backupSourceConnection" -f roles.sql --role-only
+supabase db dump --remote="$backupSourceConnection" -f schema.sql
+supabase db dump --remote="$backupSourceConnection" -f data.sql --use-copy --data-only -x "storage.buckets_vectors" -x "storage.vector_indexes"
+```
 
-**إذا فشل Build أو Migration أو اختبار أمان، فلا تستخدم الموقع مع طلاب حقيقيين قبل معالجة السبب وإعادة الاختبار.**
+3. استعد إلى مشروع Supabase منفصل وفارغ ومُهيأ بالامتدادات اللازمة. استخدم اتصال الوجهة الخاصة في `$backupRestoreConnection` بعد مطابقة معرّفها، واستورد الأدوار ثم المخطط ثم البيانات في معاملة واحدة.
+
+```powershell
+psql --dbname="$backupRestoreConnection" --single-transaction --set=ON_ERROR_STOP=1 --file=roles.sql --file=schema.sql --command='SET session_replication_role = replica' --file=data.sql
+```
+
+   استعد سجل الترحيلات وتعديلات المخططات المُدارة بالخطوات المخصصة في الدليل، ومنها Trigger مزامنة إيقاف الحساب على `auth.users`. جهّز إعدادات Auth وEdge وVault وCron وWebhook للوجهة على حدة، واترك الاتصالات الحية خارج تجربة الاستعادة. [خطوات Supabase للنسخ والاستعادة](https://supabase.com/docs/guides/platform/migrating-within-supabase/backup-restore)
+
+4. تحقّق بعد الاستعادة من سجل الترحيلات والصلاحيات وRLS وحساب المستر وعيّنة من البيانات والدفعات. اختبر العزل بين طالبين، ثم قارن آخر نسخة سليمة مع العمليات اللاحقة قبل اتخاذ قرار أي استعادة فعلية. اختُبرت الاستعادة محليًا على PostgreSQL ببيانات اصطناعية وفي عنقود منفصل.
+
+### الأصول والخدمات الخارجية
+
+- نسخة PostgreSQL لا تشمل ملفات Supabase Storage نفسها ولا محتوى Firestore وCloudinary وDrive وYouTube وTelegram. صدّر ما تتطلبه سياسة الاحتفاظ من كل خدمة واحفظ الأصول الأصلية وإعدادات المشاركة وربطها بسجل الإصدار. [حدود نسخ Supabase](https://supabase.com/docs/guides/platform/backups)
+- يتطلب تصدير Firestore المُدار تفعيل الفوترة وBucket مناسبًا، وتترتب عليه رسوم قراءة وكتابة وتخزين بحسب العملية. احتفظ بقواعد Firestore وفهارسه وإعداداته بصورة مستقلة. [استيراد Firestore وتصديره](https://firebase.google.com/docs/firestore/manage-data/export-import)
+- احتفظ بأصول Cloudinary وملفات Drive ومقاطع الفيديو الأصلية وفق الخطة المتاحة. فكّر في زمن الاستعادة والفجوة منذ آخر نسخة صالحة، وراجع [حدود الخدمات](docs/KNOWN_LIMITS.md).
