@@ -5,7 +5,10 @@ import { getGradeLabel } from "../../utils/gradeUtils";
 
 // SERVICES
 
-import { getCurrentStudent } from "../../services/studentService";
+import { useAuth } from "../../context/authContextValue";
+import { studentFromProfile } from "../../utils/studentProfile";
+import { toArabicError } from "../../utils/arabicErrors";
+import PageLoadState from "../../Components/Shared/PageLoadState";
 import { getCourses } from "../../services/courseService";
 import {
   getEnrollmentsByStudentId,
@@ -24,10 +27,15 @@ import { Link } from "react-router-dom";
 
 // HOOKS
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 export default function DashboardCourses() {
-  const [student, setStudent] = useState(null);
+  const { profile } = useAuth();
+  const student = useMemo(() => studentFromProfile(profile), [profile]);
+  const studentId = student?.id;
+  const [isLoading, setIsLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
+  const [retryKey, setRetryKey] = useState(0);
   const [courses, setCourses] = useState([]);
   const [enrollments, setEnrollments] = useState([]);
 
@@ -35,34 +43,22 @@ export default function DashboardCourses() {
     let cancelled = false;
 
     async function loadDashboardCourses() {
+      setIsLoading(true);
+      setLoadError("");
       try {
-        const currentStudent = await getCurrentStudent();
-
-        if (cancelled) return;
-
-        setStudent(currentStudent);
-
-        if (!currentStudent) {
-          setCourses([]);
-          setEnrollments([]);
-          return;
-        }
-
+        if (!studentId) throw new Error("تعذر قراءة بيانات الحساب.");
         const [allCourses, studentEnrollments] = await Promise.all([
           getCourses(),
-          getEnrollmentsByStudentId(currentStudent.id),
+          getEnrollmentsByStudentId(studentId),
         ]);
-
         if (cancelled) return;
-
         setCourses(allCourses);
         setEnrollments(studentEnrollments);
-      } catch {
+      } catch (error) {
         if (cancelled) return;
-
-        setStudent(null);
-        setCourses([]);
-        setEnrollments([]);
+        setLoadError(toArabicError(error, "تعذر تحميل الكورسات. حاول مرة أخرى."));
+      } finally {
+        if (!cancelled) setIsLoading(false);
       }
     }
 
@@ -71,7 +67,7 @@ export default function DashboardCourses() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [studentId, retryKey]);
 
   const studentCourses = student
     ? courses.filter((course) => course.grade === student.grade)
@@ -109,7 +105,11 @@ export default function DashboardCourses() {
         <div className="pointer-events-none absolute right-1/2 top-20 h-80 w-80 translate-x-1/2 rounded-full bg-gold/5 blur-[130px] will-change-transform" />
 
         <div className="relative z-10 mx-auto max-w-7xl">
-          {studentCourses.length > 0 ? (
+          {isLoading ? (
+            <PageLoadState loading label="جاري تحميل الكورسات والاشتراكات..." />
+          ) : loadError ? (
+            <PageLoadState error={loadError} onRetry={() => setRetryKey((value) => value + 1)} />
+          ) : studentCourses.length > 0 ? (
             <>
               <div className="mb-8">
                 <p className="mb-2 text-xs font-bold text-gold">
@@ -140,6 +140,7 @@ export default function DashboardCourses() {
                       <div className="relative aspect-video overflow-hidden bg-[#071321]">
                         <img
                           src={course.image}
+                    loading="lazy" decoding="async"
                           alt={`صورة ${course.title}`}
                           className="h-full w-full object-cover transition-transform duration-500 ease-out group-hover:scale-[1.035]"
                         />

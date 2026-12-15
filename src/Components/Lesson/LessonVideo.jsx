@@ -46,6 +46,13 @@ export default function LessonVideo({ videoUrl }) {
           referrerPolicy="strict-origin-when-cross-origin"
         />
       </div>
+      <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-xs font-bold text-white/60">
+        <span>لو ظهر أن تشغيل الفيديو داخل المواقع غير متاح، افتحه على YouTube.</span>
+        <a href={`https://www.youtube.com/watch?v=${videoId}`} target="_blank" rel="noopener noreferrer"
+          className="rounded-xl border border-gold/30 px-4 py-2 text-gold hover:bg-gold/10">
+          مشاهدة على YouTube
+        </a>
+      </div>
     </div>
   );
 }

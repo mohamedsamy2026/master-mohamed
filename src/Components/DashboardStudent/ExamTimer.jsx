@@ -1,44 +1,33 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
+import { secondsLeft } from "../../utils/examAttempt";
 
-export default function ExamTimer({ durationMinutes, onTimeUp }) {
-  const [remainingSeconds, setRemainingSeconds] = useState(
-    Math.max(0, Math.floor(Number(durationMinutes) * 60)),
-  );
-
-  const endTimeRef = useRef(null);
-
-  const timeUpCalledRef = useRef(false);
+export default function ExamTimer({ deadline, onTimeUp }) {
+  const [remainingSeconds, setRemainingSeconds] = useState(() => secondsLeft(deadline, performance.now()));
 
   useEffect(() => {
-    const duration = Math.max(0, Math.floor(Number(durationMinutes) * 60));
-
-    endTimeRef.current = Date.now() + duration * 1000;
-
-    timeUpCalledRef.current = false;
-
-
+    let timer;
+    let finished = false;
     const updateTimer = () => {
-      const secondsLeft = Math.max(
-        0,
-        Math.ceil((endTimeRef.current - Date.now()) / 1000),
-      );
-
-      setRemainingSeconds(secondsLeft);
-
-      if (secondsLeft === 0 && !timeUpCalledRef.current) {
-        timeUpCalledRef.current = true;
-        onTimeUp?.();
+      if (finished) return;
+      clearTimeout(timer);
+      const now = performance.now();
+      const left = secondsLeft(deadline, now);
+      setRemainingSeconds(left);
+      if (!left) {
+        finished = true;
+        onTimeUp();
+      } else {
+        timer = setTimeout(updateTimer, Math.min(1000, deadline - now));
       }
     };
 
     updateTimer();
-
-    const intervalId = window.setInterval(updateTimer, 1000);
-
+    document.addEventListener("visibilitychange", updateTimer);
     return () => {
-      window.clearInterval(intervalId);
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", updateTimer);
     };
-  }, [durationMinutes, onTimeUp]);
+  }, [deadline, onTimeUp]);
 
   const minutes = Math.floor(remainingSeconds / 60);
   const seconds = remainingSeconds % 60;

@@ -1,7 +1,10 @@
 import {isBackendConfigured} from "../lib/supabaseClient";
 import { useEffect, useState } from "react";
+import PageLoadState from "./Shared/PageLoadState";
+import { toArabicError } from "../utils/arabicErrors";
 
-import { useParams, Link } from "react-router-dom";
+import { useLocation, useParams, Link } from "react-router-dom";
+import { useAuth } from "../context/authContextValue";
 
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 
@@ -11,7 +14,7 @@ import {
   faArrowRight,
 } from "@fortawesome/free-solid-svg-icons";
 
-import ImgResult from "../assets/Background/Result Exam.jpg";
+import ImgResult from "../assets/Background/Result Exam.webp";
 
 // SERVICES
 
@@ -21,14 +24,21 @@ import { getResultByExamId } from "../services/resultService";
 
 export default function ExamResult() {
   const { examId } = useParams();
+  const { state } = useLocation();
+  const { profile } = useAuth();
+  const confirmed = state?.confirmedExamId === examId && state.studentId === profile?.id;
 
   const [exam, setExam] = useState(undefined);
   const [result, setResult] = useState(null);
+  const [loadError, setLoadError] = useState("");
+  const [retryKey, setRetryKey] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
 
     async function loadExamResult() {
+      setExam(undefined);
+      setLoadError("");
       try {
         const [currentStudent, currentExam] = await Promise.all([
           getCurrentStudent(),
@@ -37,10 +47,9 @@ export default function ExamResult() {
 
         if (cancelled) return;
 
-        setExam(currentExam);
-
         if (!currentStudent) {
           setResult(null);
+          setExam(currentExam);
           return;
         }
 
@@ -52,12 +61,10 @@ export default function ExamResult() {
         if (cancelled) return;
 
         setResult(studentResult);
-        if (!currentExam && studentResult) {
-          setExam({ id: examId, title: studentResult.title || "اختبار محفوظ" });
-        }
-      } catch {
+        setExam(currentExam ?? (studentResult ? { id: examId, title: studentResult.title || "اختبار محفوظ" } : null));
+      } catch (error) {
         if (cancelled) return;
-
+        setLoadError(toArabicError(error, "تعذر تحميل نتيجة الاختبار."));
         setExam(null);
         setResult(null);
       }
@@ -68,7 +75,7 @@ export default function ExamResult() {
     return () => {
       cancelled = true;
     };
-  }, [examId]);
+  }, [examId, retryKey]);
 
   const [attempt] = useState(() => {
     try {
@@ -139,12 +146,16 @@ export default function ExamResult() {
 
   // أثناء تحميل بيانات الامتحان والنتيجة
 
-  if (exam === undefined) {
-    return null;
+  if (exam === undefined || loadError) {
+    return <PageLoadState loading={!loadError} error={loadError && (confirmed ? "تم تسليم الاختبار، وتعذّر تحميل نتيجته الآن." : loadError)} label="جاري تحميل نتيجة الاختبار..." onRetry={() => setRetryKey((n) => n + 1)} className="pt-28" />;
   }
 
   // لو مفيش امتحان أصلًا،
   // أو مفيش محاولة جديدة ولا نتيجة قديمة.
+
+  if (confirmed && !result) {
+    return <PageLoadState error="تم تسليم الاختبار. لم تظهر نتيجته بعد، جرّب تحديثها." onRetry={() => setRetryKey(n => n + 1)} className="pt-28" />;
+  }
 
   if ((!exam && !result) || (!attempt && !result)) {
     return (
@@ -229,6 +240,9 @@ export default function ExamResult() {
               ? "تم تصحيح الأسئلة الموضوعية، والأسئلة المقالية قيد المراجعة."
               : "أحسنت! لقد أكملت الاختبار بنجاح."}
           </p>
+          {confirmed && state.automatic && (
+            <p className="mb-5 text-sm text-gray-200">عند انتهاء الوقت يعتمد الخادم الإجابات التي وصلته قبل الموعد.</p>
+          )}
 
           {/* Score */}
 

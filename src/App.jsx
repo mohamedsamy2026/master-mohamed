@@ -1,6 +1,8 @@
-import { lazy, Suspense } from "react";
+import { lazy, Suspense, useEffect } from "react";
+import { metadataForRoute, setRouteMetadata } from "./utils/routeMetadata";
 // COMPONENTS
 import Home from "./Page/Home";
+import NotFound from "./Components/NotFound";
 
 // صفحات عامه
 const Signup = lazy(() => import("./Components/Signup"));
@@ -22,6 +24,7 @@ const DashboardProfile = lazy(() => import("./Page/DashboardStudent/DashboardPro
 const DashboardSupport = lazy(() => import("./Page/DashboardStudent/DashboardSupport"));
 const ExamInterface = lazy(() => import("./Page/DashboardStudent/ExamInterface"));
 const LessonPage = lazy(() => import("./Page/DashboardStudent/LessonPage"));
+const PasswordRecovery = lazy(() => import("./Page/PasswordRecovery"));
 const Subscription = lazy(() => import("./Page/Subscription"));
 
 // Master Dashboard
@@ -49,19 +52,27 @@ import "./App.css";
 import { AuthProvider } from "./context/AuthContext";
 import ProtectedRoute from "./Components/Auth/ProtectedRoute";
 
-import { Routes, Route } from "react-router-dom";
+import { Routes, Route, useLocation } from "react-router-dom";
+import AppErrorBoundary from "./Components/Shared/AppErrorBoundary";
+import PageLoadState from "./Components/Shared/PageLoadState";
+import NotificationToasts from "./Components/Shared/NotificationToasts";
 
 export default function App() {
+  const { pathname } = useLocation();
+  useEffect(() => { setRouteMetadata(metadataForRoute(pathname)); }, [pathname]);
   return (
     <>
       <ScrollToTop />
+      <NotificationToasts />
 
       <AuthProvider>
-      <Suspense fallback={<div role="status" className="min-h-screen flex items-center justify-center">جارٍ التحميل...</div>}>
+      <AppErrorBoundary resetKey={pathname}>
+      <Suspense fallback={<div dir="rtl" className="min-h-screen bg-midnight py-8 text-white"><PageLoadState loading label="جاري فتح الصفحة..." /></div>}>
       <Routes>
         <Route path="/" element={<Home />} />
         <Route path="/signup" element={<Signup />} />
         <Route path="/login" element={<Login />} />
+        <Route path="/reset-password" element={<PasswordRecovery />} />
         <Route path="/courses/:courseId" element={<CourseDetails />} />
         <Route path="/books" element={<Books />} />
         <Route path="/books/:bookId/purchase" element={<BookPurchase />} />
@@ -107,8 +118,10 @@ export default function App() {
           <Route path="profile" element={<DashboardProfile />} />
           <Route path="support" element={<DashboardSupport />} />
         </Route>
+        <Route path="*" element={<NotFound />} />
       </Routes>
       </Suspense>
+      </AppErrorBoundary>
       </AuthProvider>
     </>
   );

@@ -1,3 +1,6 @@
+import { invalidateQueryPrefixes } from "../lib/queryCache";
+import { callOptionalAdminRpc, adminRpcPageResult, getAdminCachedRead } from "../lib/adminRpc";
+import { adminOptions } from "./adminOptionsService";
 import {
   approveBookPurchaseRequest,
   deleteAllBookPurchaseRequests,
@@ -7,9 +10,9 @@ import {
   rejectBookPurchaseRequest,
 } from "./bookPurchaseService";
 import { hasBookPurchase } from "./bookPurchasesService";
-import { getBooks } from "./bookService";
-import { getStudents } from "./studentService";
-import { getAllPaymentMethods } from "./paymentMethodService";
+import { getBooks, getBookById } from "./bookService";
+import { getStudents, getStudentById } from "./studentService";
+import { getAllPaymentMethods, getAnyPaymentMethodById } from "./paymentMethodService";
 import { getGrades } from "./gradeService";
 import { getGradeLabel } from "../utils/gradeUtils";
 import { matchesSearch, paginate } from "../utils/paginate";
@@ -21,7 +24,7 @@ import {
 
 async function loadLookups() {
   const [students, books, methods] = await Promise.all([
-    getStudents(),
+    getStudents({ complete: true }),
     getBooks(),
     getAllPaymentMethods(),
   ]);
@@ -48,6 +51,7 @@ function buildRow(request, { studentsById, booksById, methodsById }) {
     bookId: request.bookId,
     bookTitle: book?.title ?? request.bookTitle ?? "كتاب محذوف",
     transactionId: request.transactionId,
+    senderPhone: request.senderPhone ?? null,
     amount: request.amount,
     paymentMethodName: methodsById.get(String(request.paymentMethodId))?.name ?? UNKNOWN,
     createdAt: request.createdAt,
@@ -57,7 +61,9 @@ function buildRow(request, { studentsById, booksById, methodsById }) {
   };
 }
 
-export async function getMasterBookRequestsSummary() {
+async function __getMasterBookRequestsSummary() {
+  const serverSummary = await callOptionalAdminRpc("admin_book_requests_summary");
+  if (serverSummary) return serverSummary;
   const requests = await getBookPurchaseRequests();
 
   return {
@@ -68,7 +74,7 @@ export async function getMasterBookRequestsSummary() {
 }
 
 // البحث: اسم الطالب، رقم الطلب، رقم التحويل فقط
-export async function getMasterBookRequestsPage({
+async function __getMasterBookRequestsPage({
   search = "",
   grade = "all",
   bookId = "all",
@@ -76,6 +82,21 @@ export async function getMasterBookRequestsPage({
   page = 1,
   pageSize = 15,
 } = {}) {
+  const server = await callOptionalAdminRpc("admin_book_requests_page", {
+      p_search: search, p_grade: String(grade), p_book_id: String(bookId),
+      p_status: status, p_page: Number(page), p_size: Number(pageSize),
+    });
+  if (server) {
+    const [grades, books] = await Promise.all([getGrades(), adminOptions("books", "title")]);
+    const rows = (server.rows || []).map((row) => ({
+      ...row, gradeLabel: getGradeLabel(row.gradeId),
+      statusLabel: getLabel(REQUEST_STATUS_LABELS, row.status),
+    }));
+    return adminRpcPageResult(server, rows, {
+      grades: grades.map((item) => ({ id: item.id, label: item.label })),
+      books,
+    });
+  }
   const [requests, lookups, grades] = await Promise.all([
     getBookPurchaseRequests(),
     loadLookups(),
@@ -102,14 +123,18 @@ export async function getMasterBookRequestsPage({
 }
 
 export async function getMasterBookRequestDetails(requestId) {
-  const [request, lookups] = await Promise.all([
-    getBookPurchaseRequestById(requestId),
-    loadLookups(),
-  ]);
-
+  const request = await getBookPurchaseRequestById(requestId);
   if (!request) throw new Error("الطلب غير موجود.");
-
-  const book = lookups.booksById.get(String(request.bookId));
+  const [student, book, method] = await Promise.all([
+    getStudentById(request.studentId),
+    request.bookId ? getBookById(request.bookId) : null,
+    request.paymentMethodId ? getAnyPaymentMethodById(request.paymentMethodId) : null,
+  ]);
+  const lookups = {
+    studentsById: new Map([[String(request.studentId), student]]),
+    booksById: new Map([[String(request.bookId), book]]),
+    methodsById: new Map([[String(request.paymentMethodId), method]]),
+  };
 
   return {
     ...buildRow(request, lookups),
@@ -119,25 +144,57 @@ export async function getMasterBookRequestDetails(requestId) {
 }
 
 // القبول بيسجل الكتاب كمشترى للطالب (سجل ملكية منفصل عن الطلب)
-export async function approveMasterBookRequest(requestId) {
+async function __approveMasterBookRequest(requestId) {
   await approveBookPurchaseRequest(requestId);
 
   return { ok: true };
 }
 
-export async function rejectMasterBookRequest(requestId) {
+async function __rejectMasterBookRequest(requestId) {
   await rejectBookPurchaseRequest(requestId);
 
   return { ok: true };
 }
 
 // حذف الطلب (حتى المقبول) ما بيلغيش حق الطالب في الكتاب
-export async function deleteMasterBookRequest(requestId) {
+async function __deleteMasterBookRequest(requestId) {
   if (!(await deleteBookPurchaseRequest(requestId))) throw new Error("الطلب غير موجود.");
 
   return { ok: true };
 }
 
-export async function deleteAllMasterBookRequests() {
+async function __deleteAllMasterBookRequests() {
   return { deletedRequests: await deleteAllBookPurchaseRequests() };
+}
+
+
+// Refresh student-facing cached projections after admin RPCs.
+export async function approveMasterBookRequest(...args) {
+  const result = await __approveMasterBookRequest(...args);
+  invalidateQueryPrefixes(["student:book-requests:", "student:owned-books:", "student:book-history:"]);
+  return result;
+}
+export async function rejectMasterBookRequest(...args) {
+  const result = await __rejectMasterBookRequest(...args);
+  invalidateQueryPrefixes(["student:book-requests:", "student:owned-books:", "student:book-history:"]);
+  return result;
+}
+export async function deleteMasterBookRequest(...args) {
+  const result = await __deleteMasterBookRequest(...args);
+  invalidateQueryPrefixes(["student:book-requests:", "student:owned-books:", "student:book-history:"]);
+  return result;
+}
+export async function deleteAllMasterBookRequests(...args) {
+  const result = await __deleteAllMasterBookRequests(...args);
+  invalidateQueryPrefixes(["student:book-requests:", "student:owned-books:", "student:book-history:"]);
+  return result;
+}
+
+
+// Cache by authenticated admin and exact filter set; invalidated on writes.
+export function getMasterBookRequestsSummary() {
+  return getAdminCachedRead("getMasterBookRequestsSummary", () => __getMasterBookRequestsSummary());
+}
+export function getMasterBookRequestsPage(filters = {}) {
+  return getAdminCachedRead(`getMasterBookRequestsPage:${JSON.stringify(filters)}`, () => __getMasterBookRequestsPage(filters));
 }

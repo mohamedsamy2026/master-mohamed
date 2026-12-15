@@ -1,5 +1,8 @@
 // IMGS
 import MasterFooter from "../../assets/Master/master no transparent.jpeg";
+import TechnicalSupportPhoto from "../../assets/Support/mohamed-samy-hero.webp";
+import usePublicContacts from "../../hooks/usePublicContacts";
+import { whatsappLink } from "../../utils/contactLinks";
 
 // ICONS
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
@@ -17,6 +20,7 @@ import {
 } from "@fortawesome/free-brands-svg-icons";
 
 export default function DashboardSupport() {
+  const contacts = usePublicContacts();
   return (
     <>
       {/* Header */}
@@ -72,14 +76,16 @@ export default function DashboardSupport() {
             >
               <div className="mt-6 flex flex-wrap gap-3">
                 <SupportLink
-                  href="https://wa.me/201006254308"
+                  href={whatsappLink(contacts.supportWhatsApp) || undefined}
+                  aria-disabled={!whatsappLink(contacts.supportWhatsApp)}
                   icon={faWhatsappBrand}
                   label="تواصل عبر واتساب"
                   variant="whatsapp"
                 />
 
                 <SupportLink
-                  href="https://t.me/mohamed25721"
+                  href={contacts.telegramUrl || undefined}
+                  aria-disabled={!contacts.telegramUrl}
                   icon={faTelegramBrand}
                   label="تواصل عبر تليجرام"
                   variant="telegram"
@@ -93,10 +99,13 @@ export default function DashboardSupport() {
               title="مساعدة في المنصة والحساب"
               description="لو واجهتك مشكلة في المنصة أو الحساب أو أي جزء تقني، تواصل مع الدعم الفني."
               icon={faLaptopCode}
+              image={TechnicalSupportPhoto}
+              imageAlt="صاحب الدعم الفني"
             >
               <div className="mt-6 flex flex-wrap gap-3">
                 <SupportLink
-                  href="https://wa.me/201115083459"
+                  href={whatsappLink(contacts.supportWhatsApp) || undefined}
+                  aria-disabled={!whatsappLink(contacts.supportWhatsApp)}
                   icon={faWhatsappBrand}
                   label="تواصل عبر واتساب"
                   variant="whatsapp"
@@ -197,6 +206,7 @@ function SupportCard({
 }
 
 function SupportLink({ href, icon, label, variant }) {
+  if (!href) return null;
   const styles = {
     whatsapp:
       "border-white/10 bg-white/[0.03] text-white/70 hover:border-[#25D366] hover:bg-[#25D366] hover:text-white",

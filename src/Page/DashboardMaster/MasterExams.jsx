@@ -30,6 +30,7 @@ import {
   softButtonClass,
 } from "../../Components/DashboardMaster/Shared/masterStyles";
 import useAsyncData from "../../hooks/useAsyncData";
+import useDebouncedValue from "../../hooks/useDebouncedValue";
 import { formatDateTime } from "../../utils/formatters";
 import {
   deleteAllMasterExams,
@@ -45,6 +46,7 @@ const PAGE_SIZE = 8;
 
 export default function MasterExams() {
   const [search, setSearch] = useState("");
+  const debouncedSearch = useDebouncedValue(search);
   const [courseId, setCourseId] = useState("all");
   const [grade, setGrade] = useState("all");
   const [publishStatus, setPublishStatus] = useState("all");
@@ -57,8 +59,8 @@ export default function MasterExams() {
 
   const summaryState = useAsyncData(() => getMasterExamsSummary(), [refreshKey]);
   const { data, loading, error } = useAsyncData(
-    () => getMasterExamsPage({ search, courseId, grade, publishStatus, page, pageSize: PAGE_SIZE }),
-    [search, courseId, grade, publishStatus, page, refreshKey],
+    () => getMasterExamsPage({ search: debouncedSearch, courseId, grade, publishStatus, page, pageSize: PAGE_SIZE }),
+    [debouncedSearch, courseId, grade, publishStatus, page, refreshKey],
   );
 
   const summary = summaryState.data;
@@ -201,6 +203,8 @@ export default function MasterExams() {
 
         {loading ? (
           <MasterEmptyState title="جاري تحميل الامتحانات..." />
+        ) : error && !data ? (
+          <MasterEmptyState title="تعذر تحميل البيانات" description={error} />
         ) : data?.rows.length ? (
           <div className="overflow-hidden rounded-2xl border border-white/10 bg-[#0c1a2b]">
             <ul className="divide-y divide-white/10">

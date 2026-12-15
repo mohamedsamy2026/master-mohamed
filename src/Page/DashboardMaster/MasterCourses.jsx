@@ -26,6 +26,7 @@ import {
   softButtonClass,
 } from "../../Components/DashboardMaster/Shared/masterStyles";
 import useAsyncData from "../../hooks/useAsyncData";
+import useDebouncedValue from "../../hooks/useDebouncedValue";
 import {
   deleteAllMasterCourses,
   deleteMasterCourse,
@@ -55,6 +56,7 @@ function buildDeleteMessage(summary, isAll) {
 
 export default function MasterCourses() {
   const [search, setSearch] = useState("");
+  const debouncedSearch = useDebouncedValue(search);
   const [grade, setGrade] = useState("all");
   const [publishStatus, setPublishStatus] = useState("all");
   const [page, setPage] = useState(1);
@@ -65,8 +67,8 @@ export default function MasterCourses() {
   const [isDeleting, setIsDeleting] = useState(false);
 
   const { data, loading, error } = useAsyncData(
-    () => getMasterCoursesPage({ search, grade, publishStatus, page, pageSize: PAGE_SIZE }),
-    [search, grade, publishStatus, page, refreshKey],
+    () => getMasterCoursesPage({ search: debouncedSearch, grade, publishStatus, page, pageSize: PAGE_SIZE }),
+    [debouncedSearch, grade, publishStatus, page, refreshKey],
   );
 
   const reload = () => setRefreshKey((value) => value + 1);
@@ -183,6 +185,8 @@ export default function MasterCourses() {
 
         {loading ? (
           <MasterEmptyState title="جاري تحميل الكورسات..." />
+        ) : error && !data ? (
+          <MasterEmptyState title="تعذر تحميل البيانات" description={error} />
         ) : data?.rows.length ? (
           <>
             <div className="grid grid-cols-1 gap-5 md:grid-cols-2 xl:grid-cols-3">
@@ -193,7 +197,7 @@ export default function MasterCourses() {
                 >
                   <div className="relative aspect-[16/9] bg-[#071321]">
                     {course.image && (
-                      <img src={course.image} alt="" className="h-full w-full object-cover" />
+                      <img src={course.image} alt="" loading="lazy" decoding="async" className="h-full w-full object-cover" />
                     )}
                     <div className="absolute inset-0 bg-gradient-to-t from-[#071321]/85 via-transparent to-transparent" />
                     <div className="absolute right-3 top-3">

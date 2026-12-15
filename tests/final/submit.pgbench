@@ -1,0 +1,9 @@
+-- pgbench builtin client_id, stable synthetic identities for each wave.
+-- The runner substitutes a synthetic full-exam answer payload.
+BEGIN;
+SET LOCAL ROLE authenticated;
+SELECT set_config('request.jwt.claim.sub', md5('ag-final-load-' || (case when :reuse_identity=1 then 1 else :client_id+1 end)::text)::uuid::text, true),
+       set_config('request.jwt.claim.role','authenticated',true);
+SELECT public.submit_exam('40000000-0000-0000-0000-000000000003',
+ '__ANSWERS__'::jsonb);
+COMMIT;

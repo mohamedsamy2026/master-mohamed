@@ -19,7 +19,7 @@ export default function DashboardExamCard({
     ? Math.round((result.score / result.total) * 100)
     : null;
 
-  const formattedEndDate = new Intl.DateTimeFormat("ar-EG", {
+  const formattedEndDate = status === "expired" && new Intl.DateTimeFormat("ar-EG", {
     day: "numeric",
     month: "long",
     year: "numeric",
@@ -44,15 +44,15 @@ export default function DashboardExamCard({
           </div>
         </div>
 
-        {status === "available" && (
+        {["available", "in-progress", "awaiting-submit"].includes(status) && (
           <span className="shrink-0 rounded-lg border border-gold/20 bg-gold/10 px-3 py-2 text-[11px] font-bold text-gold">
-            متاح الآن
+            {status === "awaiting-submit" ? "بانتظار التسليم" : status === "in-progress" ? "محاولة مفتوحة" : "متاح الآن"}
           </span>
         )}
 
         {status === "completed" && (
           <span className="shrink-0 rounded-lg border border-emerald-400/15 bg-emerald-400/10 px-3 py-2 text-[11px] font-bold text-emerald-300">
-            تم الحل
+            {result?.status === "needs_review" ? "قيد التصحيح" : "تم أداء الاختبار"}
           </span>
         )}
 
@@ -97,12 +97,12 @@ export default function DashboardExamCard({
         </div>
       )}
 
-      {status === "available" && (
+      {["available", "in-progress", "awaiting-submit"].includes(status) && (
         <Link
           to={`/dashboard-student/exams/${exam.id}`}
           className="mt-5 flex w-full items-center justify-center gap-2 rounded-xl bg-gold px-5 py-3.5 text-sm font-extrabold text-midnight transition-all duration-300 hover:-translate-y-0.5 hover:bg-gold-light"
         >
-          بدء الاختبار
+          {status === "awaiting-submit" ? "تسليم الإجابات المحفوظة" : status === "in-progress" ? "متابعة الاختبار" : "بدء الاختبار"}
           <FontAwesomeIcon icon={faArrowLeft} />
         </Link>
       )}

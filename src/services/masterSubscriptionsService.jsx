@@ -1,3 +1,6 @@
+import { invalidateQueryPrefixes } from "../lib/queryCache";
+import { callOptionalAdminRpc, adminRpcPageResult, getAdminCachedRead } from "../lib/adminRpc";
+import { adminOptions } from "./adminOptionsService";
 import {
   approveSubscriptionRequest,
   deleteAllSubscriptionRequests,
@@ -12,9 +15,9 @@ import {
   getEnrollments,
   updateEnrollment,
 } from "./enrollmentService";
-import { getStudents } from "./studentService";
-import { getAllCourses } from "./courseService";
-import { getAllPaymentMethods } from "./paymentMethodService";
+import { getStudents, getStudentById } from "./studentService";
+import { getAllCourses, getAnyCourseById } from "./courseService";
+import { getAllPaymentMethods, getAnyPaymentMethodById } from "./paymentMethodService";
 import { getGrades } from "./gradeService";
 import { getGradeLabel } from "../utils/gradeUtils";
 import { matchesSearch, paginate } from "../utils/paginate";
@@ -30,8 +33,8 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 
 async function loadLookups() {
   const [students, courses, methods] = await Promise.all([
-    getStudents(),
-    getAllCourses(),
+    getStudents({ complete: true }),
+    getAllCourses({ complete: true }),
     getAllPaymentMethods(),
   ]);
 
@@ -62,7 +65,9 @@ function matchesGradeAndCourse(row, grade, courseId) {
 // الإحصائيات
 // ---------------------------------------------------------------------------
 
-export async function getMasterSubscriptionsSummary() {
+async function __getMasterSubscriptionsSummary() {
+  const serverSummary = await callOptionalAdminRpc("admin_subscriptions_summary");
+  if (serverSummary) return serverSummary;
   const [enrollments, requests] = await Promise.all([getEnrollments(), getSubscriptionRequests()]);
   const states = enrollments.map((item) => getEnrollmentState(item));
 
@@ -80,7 +85,7 @@ export async function getMasterSubscriptionsSummary() {
 // تبويب الاشتراكات
 // ---------------------------------------------------------------------------
 
-export async function getMasterEnrollmentsPage({
+async function __getMasterEnrollmentsPage({
   search = "",
   grade = "all",
   courseId = "all",
@@ -88,6 +93,26 @@ export async function getMasterEnrollmentsPage({
   page = 1,
   pageSize = 15,
 } = {}) {
+  const server = await callOptionalAdminRpc("admin_enrollments_page", {
+      p_search: search, p_grade: String(grade), p_course_id: String(courseId),
+      p_status: status, p_page: Number(page), p_size: Number(pageSize),
+    });
+  if (server) {
+    const [grades, courses] = await Promise.all([getGrades(), adminOptions("courses", "title")]);
+    const now = Date.now();
+    const rows = (server.rows || []).map((row) => ({
+      ...row,
+      gradeLabel: getGradeLabel(row.gradeId),
+      planLabel: getLabel(PLAN_LABELS, row.planId),
+      daysLeft: row.status === "active" && row.endsAt
+        ? Math.ceil((new Date(row.endsAt).getTime() - now) / DAY_MS) : null,
+      statusLabel: getLabel(ENROLLMENT_STATUS_LABELS, row.status),
+    }));
+    return adminRpcPageResult(server, rows, {
+      grades: grades.map((item) => ({ id: item.id, label: item.label })),
+      courses,
+    });
+  }
   const [enrollments, lookups] = await Promise.all([getEnrollments(), loadLookups()]);
   const now = Date.now();
 
@@ -128,7 +153,7 @@ export async function getMasterEnrollmentsPage({
 }
 
 // تمديد مباشر/استثنائي: بيبدأ من آخر تاريخ نهاية (أو النهارده لو الاشتراك منتهي)
-export async function extendMasterEnrollment(enrollmentId, days) {
+async function __extendMasterEnrollment(enrollmentId, days) {
   const count = Number(days);
 
   if (!Number.isInteger(count) || count < 1 || count > 365) {
@@ -155,7 +180,7 @@ export async function extendMasterEnrollment(enrollmentId, days) {
 }
 
 // الاشتراك بيتنهي ومش بيتحذف
-export async function endMasterEnrollment(enrollmentId) {
+async function __endMasterEnrollment(enrollmentId) {
   const enrollment = await getEnrollmentById(enrollmentId);
 
   if (!enrollment) throw new Error("الاشتراك غير موجود.");
@@ -189,6 +214,7 @@ function buildRequestRow(request, { studentsById, coursesById, methodsById }) {
     planLabel: getLabel(PLAN_LABELS, request.planId),
     amount: request.amount,
     transactionId: request.transactionId,
+    senderPhone: request.senderPhone ?? null,
     paymentMethodName: methodsById.get(String(request.paymentMethodId))?.name ?? UNKNOWN,
     createdAt: request.createdAt,
     reviewedAt: request.reviewedAt ?? null,
@@ -197,7 +223,7 @@ function buildRequestRow(request, { studentsById, coursesById, methodsById }) {
   };
 }
 
-export async function getMasterSubscriptionRequestsPage({
+async function __getMasterSubscriptionRequestsPage({
   search = "",
   grade = "all",
   courseId = "all",
@@ -205,6 +231,23 @@ export async function getMasterSubscriptionRequestsPage({
   page = 1,
   pageSize = 15,
 } = {}) {
+  const server = await callOptionalAdminRpc("admin_subscription_requests_page", {
+      p_search: search, p_grade: String(grade), p_course_id: String(courseId),
+      p_status: status, p_page: Number(page), p_size: Number(pageSize),
+    });
+  if (server) {
+    const [grades, courses] = await Promise.all([getGrades(), adminOptions("courses", "title")]);
+    const rows = (server.rows || []).map((row) => ({
+      ...row,
+      gradeLabel: getGradeLabel(row.gradeId),
+      planLabel: getLabel(PLAN_LABELS, row.planId),
+      statusLabel: getLabel(REQUEST_STATUS_LABELS, row.status),
+    }));
+    return adminRpcPageResult(server, rows, {
+      grades: grades.map((item) => ({ id: item.id, label: item.label })),
+      courses,
+    });
+  }
   const [requests, lookups] = await Promise.all([getSubscriptionRequests(), loadLookups()]);
 
   const rows = requests
@@ -223,14 +266,18 @@ export async function getMasterSubscriptionRequestsPage({
 }
 
 export async function getMasterSubscriptionRequestDetails(requestId) {
-  const [request, lookups] = await Promise.all([
-    getSubscriptionRequestById(requestId),
-    loadLookups(),
-  ]);
-
+  const request = await getSubscriptionRequestById(requestId);
   if (!request) throw new Error("الطلب غير موجود.");
-
-  const student = lookups.studentsById.get(String(request.studentId));
+  const [student, course, method] = await Promise.all([
+    getStudentById(request.studentId),
+    request.courseId ? getAnyCourseById(request.courseId) : null,
+    request.paymentMethodId ? getAnyPaymentMethodById(request.paymentMethodId) : null,
+  ]);
+  const lookups = {
+    studentsById: new Map([[String(request.studentId), student]]),
+    coursesById: new Map([[String(request.courseId), course]]),
+    methodsById: new Map([[String(request.paymentMethodId), method]]),
+  };
 
   return {
     ...buildRequestRow(request, lookups),
@@ -239,25 +286,70 @@ export async function getMasterSubscriptionRequestDetails(requestId) {
 }
 
 // القبول بيفعّل الاشتراك تلقائيًا (جوه approveSubscriptionRequest)
-export async function approveMasterSubscriptionRequest(requestId) {
+async function __approveMasterSubscriptionRequest(requestId) {
   await approveSubscriptionRequest(requestId);
 
   return { ok: true };
 }
 
-export async function rejectMasterSubscriptionRequest(requestId) {
+async function __rejectMasterSubscriptionRequest(requestId) {
   await rejectSubscriptionRequest(requestId);
 
   return { ok: true };
 }
 
-export async function deleteMasterSubscriptionRequest(requestId) {
+async function __deleteMasterSubscriptionRequest(requestId) {
   if (!(await deleteSubscriptionRequest(requestId))) throw new Error("الطلب غير موجود.");
 
   return { ok: true };
 }
 
 // بيحذف الطلبات فقط: الاشتراكات الفعلية بتفضل زي ما هي
-export async function deleteAllMasterSubscriptionRequests() {
+async function __deleteAllMasterSubscriptionRequests() {
   return { deletedRequests: await deleteAllSubscriptionRequests() };
+}
+
+
+// Refresh student-facing cached projections after admin RPCs.
+export async function approveMasterSubscriptionRequest(...args) {
+  const result = await __approveMasterSubscriptionRequest(...args);
+  invalidateQueryPrefixes(["student:enrollments:", "student:subscription-requests:"]);
+  return result;
+}
+export async function rejectMasterSubscriptionRequest(...args) {
+  const result = await __rejectMasterSubscriptionRequest(...args);
+  invalidateQueryPrefixes(["student:enrollments:", "student:subscription-requests:"]);
+  return result;
+}
+export async function endMasterEnrollment(...args) {
+  const result = await __endMasterEnrollment(...args);
+  invalidateQueryPrefixes(["student:enrollments:", "student:subscription-requests:"]);
+  return result;
+}
+export async function extendMasterEnrollment(...args) {
+  const result = await __extendMasterEnrollment(...args);
+  invalidateQueryPrefixes(["student:enrollments:", "student:subscription-requests:"]);
+  return result;
+}
+export async function deleteMasterSubscriptionRequest(...args) {
+  const result = await __deleteMasterSubscriptionRequest(...args);
+  invalidateQueryPrefixes(["student:enrollments:", "student:subscription-requests:"]);
+  return result;
+}
+export async function deleteAllMasterSubscriptionRequests(...args) {
+  const result = await __deleteAllMasterSubscriptionRequests(...args);
+  invalidateQueryPrefixes(["student:enrollments:", "student:subscription-requests:"]);
+  return result;
+}
+
+
+// Cache by authenticated admin and exact filter set; invalidated on writes.
+export function getMasterSubscriptionsSummary() {
+  return getAdminCachedRead("getMasterSubscriptionsSummary", () => __getMasterSubscriptionsSummary());
+}
+export function getMasterEnrollmentsPage(filters = {}) {
+  return getAdminCachedRead(`getMasterEnrollmentsPage:${JSON.stringify(filters)}`, () => __getMasterEnrollmentsPage(filters));
+}
+export function getMasterSubscriptionRequestsPage(filters = {}) {
+  return getAdminCachedRead(`getMasterSubscriptionRequestsPage:${JSON.stringify(filters)}`, () => __getMasterSubscriptionRequestsPage(filters));
 }

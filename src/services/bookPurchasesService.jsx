@@ -1,3 +1,5 @@
+import { getCachedQuery, invalidateQueryPrefixes } from "../lib/queryCache";
+import { readComplete } from "../lib/completeRead";
 import {isBackendConfigured,requireSupabase,unwrap} from "../lib/supabaseClient";
 import {camelize} from "../mappers/case";
 import { v4 as uuidv4 } from "uuid";
@@ -13,18 +15,18 @@ export async function getBookPurchases() {
 }
 
 /** Preserve purchase evidence when an original book is deleted. */
-export async function getBookPurchaseHistoryByStudentId(studentId) {
+async function __getBookPurchaseHistoryByStudentId(studentId) {
   if (isBackendConfigured) {
-    const rows=await unwrap(requireSupabase().from('book_purchases')
-      .select('id,historical_book_id,book_title,purchased_at')
-      .eq('student_id',studentId).order('purchased_at',{ascending:false}));
+    const rows = await readComplete(count => requireSupabase().from('book_purchases')
+      .select('id,historical_book_id,book_title,purchased_at', count ? { count: 'exact' } : {})
+      .eq('student_id', studentId).order('purchased_at', { ascending: false }).order('id'));
     return rows.map(r=>({id:r.id,bookId:r.historical_book_id,title:r.book_title,purchasedAt:r.purchased_at}));
   }
   return bookPurchases.filter(p=>String(p.studentId)===String(studentId))
     .map(p=>({id:p.id,bookId:p.bookId,title:p.bookTitle||'كتاب تم شراؤه',purchasedAt:p.purchasedAt}));
 }
 
-export async function getPurchasedBookIdsByStudentId(studentId) {
+async function __getPurchasedBookIdsByStudentId(studentId) {
   if(isBackendConfigured){return (await unwrap(requireSupabase().from("book_purchases").select("historical_book_id").eq("student_id",studentId))).map(r=>r.historical_book_id);}
 
   return bookPurchases
@@ -42,7 +44,7 @@ export async function hasBookPurchase(studentId, bookId) {
   );
 }
 
-export async function createBookPurchase({ studentId, bookId, requestId = null }) {
+async function __createBookPurchase({ studentId, bookId, requestId = null }) {
   if(isBackendConfigured){throw Error("ملكية الكتب تُنشأ فقط عن طريق قبول الطلب على السيرفر");}
 
   const existing = bookPurchases.find(
@@ -66,7 +68,7 @@ export async function createBookPurchase({ studentId, bookId, requestId = null }
   return { ...purchase };
 }
 
-export async function deleteBookPurchasesByStudentId(studentId) {
+async function __deleteBookPurchasesByStudentId(studentId) {
   if(isBackendConfigured){return (await unwrap(requireSupabase().from("book_purchases").delete().eq("student_id",studentId).select("id"))).length;}
 
   let count = 0;
@@ -81,7 +83,7 @@ export async function deleteBookPurchasesByStudentId(studentId) {
   return count;
 }
 
-export async function deleteBookPurchasesByBookId(bookId) {
+async function __deleteBookPurchasesByBookId(bookId) {
   if(isBackendConfigured){throw Error("لا يمكن حذف ملكية الطالب عند حذف الكتاب؛ سجل الملكية محفوظ حسب القرار المعتمد");}
 
   let count = 0;
@@ -94,4 +96,30 @@ export async function deleteBookPurchasesByBookId(bookId) {
   }
 
   return count;
+}
+
+
+// Keep ownership/history for deleted books; cache only the read projection.
+export async function getBookPurchaseHistoryByStudentId(studentId) {
+  if (!studentId) return [];
+  return getCachedQuery(`student:book-history:${studentId}`, () => __getBookPurchaseHistoryByStudentId(studentId), 8000);
+}
+export async function getPurchasedBookIdsByStudentId(studentId) {
+  if (!studentId) return [];
+  return getCachedQuery(`student:owned-books:${studentId}`, () => __getPurchasedBookIdsByStudentId(studentId), 8000);
+}
+export async function createBookPurchase(...args) {
+  const result = await __createBookPurchase(...args);
+  invalidateQueryPrefixes(["student:owned-books:", "student:book-history:"]);
+  return result;
+}
+export async function deleteBookPurchasesByStudentId(...args) {
+  const result = await __deleteBookPurchasesByStudentId(...args);
+  invalidateQueryPrefixes(["student:owned-books:", "student:book-history:"]);
+  return result;
+}
+export async function deleteBookPurchasesByBookId(...args) {
+  const result = await __deleteBookPurchasesByBookId(...args);
+  invalidateQueryPrefixes(["student:owned-books:", "student:book-history:"]);
+  return result;
 }

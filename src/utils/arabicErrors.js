@@ -5,6 +5,10 @@ export function toArabicError(error, fallback = "حدث خطأ غير متوقع
   const code = String(error?.code || "").toLowerCase();
   const status = Number(error?.status || 0);
   const lower = message.toLowerCase();
+  if (lower.includes("exam questions locked"))
+    return "لا يمكن تغيير أسئلة هذا الاختبار لارتباطها بمحاولات أو نتائج محفوظة.";
+  if (lower.includes("exam unavailable"))
+    return "الاختبار غير متاح حاليًا. راجع موعده وصلاحية الاشتراك.";
 
   if (code === "23505" || lower.includes("duplicate key") || lower.includes("unique constraint")) {
     if (lower.includes("phone")) return "رقم الهاتف مسجل بالفعل، يُرجى استخدام رقم آخر.";
@@ -14,10 +18,25 @@ export function toArabicError(error, fallback = "حدث خطأ غير متوقع
   if (lower.includes("database error saving new user")) {
     return "تعذّر إنشاء الحساب. تأكد من أن رقم الهاتف والبريد الإلكتروني غير مستخدمين، ثم حاول مرة أخرى.";
   }
+  if (lower.includes("email change") || lower.includes("change email"))
+    return "تعذر بدء تغيير البريد. تأكد من عنوان البريد أو جرّب مرة أخرى بعد قليل.";
+  if (lower.includes("email rate limit exceeded") || lower.includes("email sending"))
+    return "تعذر إرسال رسالة البريد الآن. انتظر قليلًا وحاول مرة أخرى.";
+  if (lower.includes("email address is invalid") || lower.includes("invalid email"))
+    return "البريد الإلكتروني غير صحيح. اكتبه بصيغة صحيحة ثم حاول مرة أخرى.";
+  if (lower.includes("same password") || lower.includes("same as the old password"))
+    return "كلمة المرور الجديدة لازم تختلف عن القديمة.";
   if (lower.includes("user already registered") || lower.includes("email already")) return "البريد الإلكتروني مسجل بالفعل.";
   if (lower.includes("invalid login credentials") || lower.includes("invalid credentials")) return "البريد الإلكتروني أو كلمة المرور غير صحيحة.";
   if (lower.includes("email not confirmed")) return "يُرجى تأكيد بريدك الإلكتروني قبل تسجيل الدخول.";
-  if (lower.includes("weak password") || lower.includes("password should be")) return "كلمة المرور ضعيفة. اختر كلمة مرور أقوى.";
+  if (code === "weak_password" || lower.includes("weak password") || lower.includes("password should be")) {
+    const minimum = lower.match(/(?:at least|minimum)\s+(\d+)\s+characters?/);
+    if (minimum) return `الخادم بيطلب كلمة مرور من ${minimum[1]} أحرف على الأقل.`;
+    const reasons = error?.weakPassword?.reasons || error?.weak_password?.reasons || [];
+    if (reasons.includes('pwned')) return "كلمة المرور دي معروفة أو سبق تسريبها. اختار كلمة مختلفة لحماية حسابك.";
+    if (reasons.includes('characters')) return "إعدادات الأمان بتطلب تنويع حروف كلمة المرور. اختار كلمة مختلفة.";
+    return "الخادم رفض كلمة المرور لأنها ضعيفة. اختار كلمة مختلفة أقوى.";
+  }
   if (lower.includes("rate limit") || status === 429 || lower.includes("too many requests")) return "محاولات كثيرة خلال وقت قصير. انتظر قليلًا ثم حاول مجددًا.";
   if (lower.includes("jwt expired") || lower.includes("session expired") || status === 401) return "انتهت جلسة تسجيل الدخول. سجّل الدخول مرة أخرى.";
   if (lower.includes("row level security") || lower.includes("permission denied") || status === 403) return "ليست لديك صلاحية لتنفيذ هذه العملية.";

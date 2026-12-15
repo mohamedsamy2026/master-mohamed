@@ -1,3 +1,4 @@
+import { notifyError } from "../../lib/notifications";
 import { toArabicError } from "../../utils/arabicErrors";
 import { signOut } from "../../services/authService";
 import { useState, useCallback } from "react";
@@ -72,7 +73,7 @@ export default function DashboardSidebar() {
       if (isOpen) setIsOpen(false);
       navigate("/login", { replace: true });
     } catch (error) {
-      window.alert(toArabicError(error, "تعذّر تسجيل الخروج."));
+      notifyError(toArabicError(error, "تعذّر تسجيل الخروج."));
     }
   };
 

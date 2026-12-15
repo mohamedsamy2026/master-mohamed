@@ -4,10 +4,13 @@ import DashboardResultCard from "../../Components/DashboardStudent/DashboardResu
 
 // SERVICES
 
-import { getCurrentStudent } from "../../services/studentService";
+import { useAuth } from "../../context/authContextValue";
+import { studentFromProfile } from "../../utils/studentProfile";
+import { toArabicError } from "../../utils/arabicErrors";
+import PageLoadState from "../../Components/Shared/PageLoadState";
 import { getResultsByStudentId } from "../../services/resultService";
-import { getExamById } from "../../services/examService";
-import { getCourseById } from "../../services/courseService";
+import { getExamsByIds } from "../../services/examService";
+import { getCourses } from "../../services/courseService";
 
 // ICONS
 
@@ -21,10 +24,15 @@ import {
 
 // HOOKS
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 export default function DashboardResults() {
-  const [, setCurrentStudent] = useState(null);
+  const { profile } = useAuth();
+  const student = useMemo(() => studentFromProfile(profile), [profile]);
+  const studentId = student?.id;
+  const [isLoading, setIsLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
+  const [retryKey, setRetryKey] = useState(0);
   const [studentResults, setStudentResults] = useState([]);
   const [exams, setExams] = useState([]);
   const [courses, setCourses] = useState([]);
@@ -33,25 +41,16 @@ export default function DashboardResults() {
     let cancelled = false;
 
     async function loadResults() {
+      setIsLoading(true);
+      setLoadError("");
       try {
-        const student = await getCurrentStudent();
+        if (!studentId) throw new Error("تعذر قراءة بيانات الحساب.");
+
+        const results = await getResultsByStudentId(studentId);
 
         if (cancelled) return;
 
-        setCurrentStudent(student);
-
-        if (!student) {
-          setStudentResults([]);
-          setExams([]);
-          setCourses([]);
-          return;
-        }
-
-        const results = await getResultsByStudentId(student.id);
-
-        if (cancelled) return;
-
-        const sortedResults = results.sort(
+        const sortedResults = [...results].sort(
           (a, b) => new Date(b.submittedAt) - new Date(a.submittedAt),
         );
 
@@ -59,9 +58,7 @@ export default function DashboardResults() {
           ...new Set(sortedResults.map((result) => String(result.examId))),
         ];
 
-        const loadedExams = await Promise.all(
-          uniqueExamIds.map((examId) => getExamById(examId)),
-        );
+        const loadedExams = await getExamsByIds(uniqueExamIds);
 
         if (cancelled) return;
 
@@ -71,9 +68,10 @@ export default function DashboardResults() {
           ...new Set(validExams.map((exam) => String(exam.courseId))),
         ];
 
-        const loadedCourses = await Promise.all(
-          uniqueCourseIds.map((courseId) => getCourseById(courseId)),
-        );
+        // Public catalogue is cached across student pages; no request per course.
+        const publishedCourses = uniqueCourseIds.length ? await getCourses() : [];
+        const selectedCourseIds = new Set(uniqueCourseIds);
+        const loadedCourses = publishedCourses.filter((course) => selectedCourseIds.has(String(course.id)));
 
         if (cancelled) return;
 
@@ -87,13 +85,11 @@ export default function DashboardResults() {
         setStudentResults(sortedResults);
         setExams(examsWithHistory);
         setCourses(loadedCourses.filter(Boolean));
-      } catch {
+      } catch (error) {
         if (cancelled) return;
-
-        setCurrentStudent(null);
-        setStudentResults([]);
-        setExams([]);
-        setCourses([]);
+        setLoadError(toArabicError(error, "تعذر تحميل النتائج. حاول مرة أخرى."));
+      } finally {
+        if (!cancelled) setIsLoading(false);
       }
     }
 
@@ -102,7 +98,7 @@ export default function DashboardResults() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [studentId, retryKey]);
 
   const latestResult = studentResults[0] || null;
 
@@ -168,7 +164,11 @@ export default function DashboardResults() {
       {/* Main Content */}
 
       <div className="mx-auto w-full max-w-7xl px-5 py-10 sm:px-8 lg:px-10 lg:py-12">
-        {studentResults.length > 0 ? (
+        {isLoading ? (
+          <PageLoadState loading label="جاري تحميل نتائجك..." />
+        ) : loadError ? (
+          <PageLoadState error={loadError} onRetry={() => setRetryKey((value) => value + 1)} />
+        ) : studentResults.length > 0 ? (
           <>
             {/* Latest Result */}
 

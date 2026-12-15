@@ -1,3 +1,4 @@
+import { notifyError } from "../../lib/notifications";
 import { toArabicError } from "../../utils/arabicErrors";
 import { signOut } from "../../services/authService";
 import { useEffect, useRef, useState } from "react";
@@ -8,6 +9,7 @@ import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 
 import {
   faChevronDown,
+  faExternalLinkAlt,
   faGear,
   faRightFromBracket,
   faUser,
@@ -38,7 +40,13 @@ export default function MasterTopbar({
   const { pathname } = useLocation();
 
   // الاسم ورابط Telegram بيتقروا من إعدادات المستر (والقيم الافتراضية لحد ما توصل)
-  const { data: profile } = useAsyncData(() => getMasterProfile(), [pathname]);
+  const [contactRefresh, setContactRefresh] = useState(0);
+  useEffect(() => {
+    const onUpdate = () => setContactRefresh((n) => n + 1);
+    window.addEventListener("alghazi:contact-updated", onUpdate);
+    return () => window.removeEventListener("alghazi:contact-updated", onUpdate);
+  }, []);
+  const { data: profile } = useAsyncData(() => getMasterProfile(), [pathname, contactRefresh]);
   const masterName = profile?.name || defaultName;
   const telegramUrl = profile?.telegramUrl || defaultTelegramUrl;
 
@@ -102,6 +110,9 @@ function MasterHero({ masterName, telegramUrl }) {
               لوحة التحكم الرئيسية لمنصة الغازي في التاريخ لإدارة الطلاب
               والكورسات والامتحانات والطلبات بسهولة.
             </p>
+            <Link to="/" className="mt-4 inline-flex min-h-10 items-center gap-2 rounded-xl border border-gold/40 bg-gold/10 px-4 py-2 text-sm font-extrabold text-gold transition hover:bg-gold hover:text-midnight">
+              <FontAwesomeIcon icon={faExternalLinkAlt} /> زيارة الموقع
+            </Link>
           </div>
         </div>
 
@@ -186,7 +197,7 @@ function MasterTopbarActions({ masterName, telegramUrl, compact = false }) {
       setIsProfileOpen(false);
       navigate("/login", { replace: true });
     } catch (error) {
-      window.alert(toArabicError(error, "تعذّر تسجيل الخروج."));
+      notifyError(toArabicError(error, "تعذّر تسجيل الخروج."));
     }
   };
 

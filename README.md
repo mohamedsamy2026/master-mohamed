@@ -4,7 +4,7 @@
 
 Last updated: October 3, 2026. (Replaces the old September 29, 2026 version.)
 
-Companion reference files (in the project root): `STUDY_MAP.md` (a study map of the files, in order), `BACKEND_PLAN.md` (a standalone copy of Section 16), `BACKEND_BUILD_PROMPT.md` (the prompt handed to the AI that will implement the Backend).
+Companion references: `README-START-HERE.md` for the Arabic entry point, `SETUP_GUIDE.md` for DEV setup, `IMPLEMENTATION_STATUS.md` for current verification, and `docs/FINAL_DECISIONS.md` for owner-approved decisions.
 
 ---
 
@@ -27,19 +27,18 @@ Companion reference files (in the project root): `STUDY_MAP.md` (a study map of 
 
 ---
 
-## 2. Current status (very important)
+## 2. Current status (updated 2026-12-15)
 
 | Part | Status |
 |---|---|
-| Public site (Home / Login / Signup / Courses / CourseDetails / Books / Subscription / BookPurchase) | Exists |
-| Complete Student Dashboard (Home, Courses, Lesson, Exams, Exam, Result, Books, Profile, Support) | Exists |
-| **Master Dashboard (the 10 pages)** | **Fully built on Mock Data**: Home, Students, Courses, Exams, Results, Subscriptions, Book Requests, Books, Lesson Access, Settings (with form and details pages) |
-| Code structure | 3 layers: `data` (Mock) ← `services` (logic, async) ← pages (display only). Every Master page has a `master<Page>Service` |
-| `npm run build` / `npm run lint` | Build succeeds. The lint errors that were in 6 old files (Chat, ChatMessage, CourseDetails, ExamTimer, DashboardResults, LessonPage) have been fixed: **0 files with lint errors** |
-| Backend / Supabase | **Does not exist yet.** All data is Mock. The full plan is in Section 16 |
-| Real Auth / Route protection | **Does not exist** (`getCurrentStudent()` returns the first Mock student, and Login and Signup only validate inputs) |
-| Images | Temporary, in memory (lost on refresh) until we connect Cloudinary |
-| Chat | Mock for now. **Outside the Supabase scope**: it will be connected to Firebase later as a separate service |
+| Public site and student/master dashboards | Implemented in the current React app; protected routes and lazy-loaded pages are present. |
+| Data and authentication | Supabase services, RPCs, migrations, and Edge Functions are present. Some services retain a mock development fallback when backend configuration is absent. |
+| Firebase chat / Cloudinary media | Chat goes through the server-side Supabase Edge Function; media uploads use signed server requests. Firebase browser rules deny direct access. |
+| Telegram | Chat webhook and notification worker are present. The owner reports the notification Cron is working based on earlier live tests. Its operational schedule is not recorded as a local migration; some operational database changes still need to be saved locally. |
+| Local checks | `npm test`, `npm run lint`, and `npm run check:preflight` passed in the latest local verification. The `npm test` command covers local source checks plus Stage 11 and Stage 12. |
+| Frontend release | Vercel deployment is intentionally deferred until the end. A clean build with the correct environment configuration is still required before release. |
+
+The repository currently contains 20 ordered Supabase migration files. This count describes local files only; it does not establish which changes are deployed remotely.
 
 **Code rules the project follows (must be preserved in any addition):**
 
@@ -124,7 +123,7 @@ Notes: Tailwind v4 (color setup is in `src/index.css` inside `@theme`). The `@su
 
 ## 5. File tree (as it actually is now)
 
-The full detail in learning order is in `STUDY_MAP.md`.
+Use the current file tree and the linked entry/setup guides when navigating the project.
 
 ```text
 
@@ -779,18 +778,13 @@ Not included: Charts, Analytics, full tables, full student lists, Chat Center, d
 
 ## 15. The next step
 
-```text
-The Frontend is complete on Mock Data     ←  complete
-Connecting to Supabase + Cloudinary       ←  the next step: implement Section 16 phase by phase
-```
-
-Execution is done with the prompt `BACKEND_BUILD_PROMPT.md` on a **test (dev)** Supabase project, phase by phase with the user's approval after each one.
+Keep the current frontend deployment deferred. First identify and save the operational database/scheduler changes that are not represented by local migrations, without guessing their contents. Run the final clean build with the owner's correct environment configuration, then deploy the frontend only after the final release checks and approval.
 
 ---
 
-## 16. The Backend plan (Supabase + Cloudinary): the approved design
+## 16. Backend architecture reference (Supabase + Cloudinary)
 
-> Transferred verbatim from `BACKEND_PLAN.md`. It is the reference for the Backend design.
+This section summarizes the intended backend architecture. For current owner-approved behavior, refer to `docs/FINAL_DECISIONS.md`; for deployment state, use `IMPLEMENTATION_STATUS.md`.
 
 Based on reading the actual code (the services, the data, and the student and Master pages), and comparing it with the "security rules" image. The code is the reference wherever it differs from the image.
 

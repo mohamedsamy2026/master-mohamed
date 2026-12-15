@@ -10,6 +10,7 @@ import {
 } from "./courseService";
 import {
   createLesson,
+  invalidateLessonIndex,
   createUnit,
   deleteLesson,
   deleteUnit,
@@ -288,12 +289,15 @@ export async function saveMasterUnit(courseId, unitId, form) {
   } else {
     await createUnit({ courseId, title });
   }
+  invalidateLessonIndex();
 
   return { ok: true };
 }
 
 export async function moveMasterUnit(unitId, direction) {
-  return moveUnit(unitId, direction);
+  const changed = await moveUnit(unitId, direction);
+  if (changed) invalidateLessonIndex();
+  return changed;
 }
 
 export async function getMasterUnitDeleteSummary(unitId) {
@@ -316,6 +320,7 @@ export async function deleteMasterUnit(unitId) {
   await deleteLessonAccessByLessonIds(unit.lessons.map((lesson) => lesson.id));
   await detachExamsFromUnit(unitId, GENERAL_REVIEW_TITLE);
   await deleteUnit(unitId);
+  invalidateLessonIndex();
   await syncLessonsCount(unit.courseId);
 
   return { title: unit.title };
@@ -340,6 +345,7 @@ export async function saveMasterLesson(courseId, unitId, lessonId, form) {
   } else {
     await createLesson(unitId, data);
   }
+  invalidateLessonIndex();
 
   await syncLessonsCount(courseId);
 
@@ -347,12 +353,15 @@ export async function saveMasterLesson(courseId, unitId, lessonId, form) {
 }
 
 export async function moveMasterLesson(lessonId, direction) {
-  return moveLesson(lessonId, direction);
+  const changed = await moveLesson(lessonId, direction);
+  if (changed) invalidateLessonIndex();
+  return changed;
 }
 
 export async function deleteMasterLesson(courseId, lessonId) {
   await deleteLessonAccessByLessonIds([lessonId]);
   await deleteLesson(lessonId);
+  invalidateLessonIndex();
   await syncLessonsCount(courseId);
 
   return { ok: true };

@@ -7,11 +7,15 @@ import DashboardExamCard from "../../Components/DashboardStudent/DashboardExamCa
 
 // SERVICES
 
-import { getCurrentStudent } from "../../services/studentService";
+import { useAuth } from "../../context/authContextValue";
+import { studentFromProfile } from "../../utils/studentProfile";
+import { toArabicError } from "../../utils/arabicErrors";
+import PageLoadState from "../../Components/Shared/PageLoadState";
 
-import { getExamsByCourseId } from "../../services/examService";
+import { getExamsByCourseIds, getExamsByIds } from "../../services/examService";
 
 import { getResultsByStudentId } from "../../services/resultService";
+import { getOpenExamSessions } from "../../services/examSessionService";
 
 import {
   getEnrollmentsByStudentId,
@@ -28,31 +32,32 @@ import { faClipboardCheck } from "@fortawesome/free-solid-svg-icons";
 
 // HOOKS
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 export default function DashboardExams() {
+  const { profile } = useAuth();
+  const student = useMemo(() => studentFromProfile(profile), [profile]);
+  const studentId = student?.id;
   const [studentExams, setStudentExams] = useState([]);
+  const [isLoading, setIsLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
+  const [retryKey, setRetryKey] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
 
     async function loadExams() {
+      setIsLoading(true);
+      setLoadError("");
       try {
-        const student = await getCurrentStudent();
+        if (!studentId) throw new Error("تعذر قراءة بيانات الحساب.");
 
-        if (cancelled) return;
-
-
-        if (!student) {
-          setStudentExams([]);
-          return;
-        }
-
-        const [studentEnrollments, studentResults, allCourses] =
+        const [studentEnrollments, studentResults, allCourses, openSessions] =
           await Promise.all([
-            getEnrollmentsByStudentId(student.id),
-            getResultsByStudentId(student.id),
+            getEnrollmentsByStudentId(studentId),
+            getResultsByStudentId(studentId),
             getCourses(),
+            getOpenExamSessions(),
           ]);
 
         if (cancelled) return;
@@ -60,26 +65,28 @@ export default function DashboardExams() {
         const enrolledCourseIds = studentEnrollments
           .filter(
             (enrollment) =>
-              enrollment.studentId === student.id &&
+              enrollment.studentId === studentId &&
               isEnrollmentActive(enrollment),
           )
           .map((enrollment) => enrollment.courseId);
 
-        const examGroups = await Promise.all(
-          enrolledCourseIds.map((courseId) => getExamsByCourseId(courseId)),
-        );
-
+        const exams = await getExamsByCourseIds(enrolledCourseIds);
         if (cancelled) return;
 
-        const exams = examGroups.flat();
+        const openByExam = new Map(openSessions.map(row => [row.exam_id, row]));
+        const listedIds = new Set(exams.map(exam => exam.id));
+        const unlistedIds = [...openByExam.keys()].filter(id => !listedIds.has(id));
+        // The server can confirm an open session even if the local clock
+        // excluded its course from the general catalogue request.
+        const unlisted = unlistedIds.length ? await getExamsByIds(unlistedIds) : [];
+        if (cancelled) return;
 
         const now = new Date();
-
-        const formattedExams = exams
+        const formattedExams = [...exams, ...unlisted]
           .map((exam) => {
             const result = studentResults.find(
               (result) =>
-                result.studentId === student.id && result.examId === exam.id,
+                result.studentId === studentId && result.examId === exam.id,
             );
 
             let status = "available";
@@ -87,6 +94,10 @@ export default function DashboardExams() {
             const availability = getExamAvailability(exam, now);
             if (result) {
               status = "completed";
+            } else if (openByExam.has(exam.id)) {
+              const session = openByExam.get(exam.id);
+              status = Date.parse(session.deadline_at) <= Date.parse(session.server_now)
+                ? "awaiting-submit" : "in-progress";
             } else if (availability === "expired") {
               status = "expired";
             } else if (availability === "upcoming" || availability === "missing") {
@@ -107,10 +118,11 @@ export default function DashboardExams() {
           .filter(Boolean);
 
         setStudentExams(formattedExams);
-      } catch {
+      } catch (error) {
         if (cancelled) return;
-
-        setStudentExams([]);
+        setLoadError(toArabicError(error, "تعذر تحميل الاختبارات. حاول مرة أخرى."));
+      } finally {
+        if (!cancelled) setIsLoading(false);
       }
     }
 
@@ -119,10 +131,10 @@ export default function DashboardExams() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [studentId, retryKey]);
 
   const availableExams = studentExams.filter(
-    (item) => item.status === "available",
+    (item) => ["available", "in-progress", "awaiting-submit"].includes(item.status),
   );
 
   const completedExams = studentExams.filter(
@@ -164,7 +176,11 @@ export default function DashboardExams() {
         <div className="pointer-events-none absolute right-1/2 top-20 h-80 w-80 translate-x-1/2 rounded-full bg-gold/5 blur-[130px] will-change-transform" />
 
         <div className="relative z-10 mx-auto max-w-7xl">
-          {studentExams.length > 0 ? (
+          {isLoading ? (
+            <PageLoadState loading label="جاري تحميل اختباراتك..." />
+          ) : loadError ? (
+            <PageLoadState error={loadError} onRetry={() => setRetryKey((value) => value + 1)} />
+          ) : studentExams.length > 0 ? (
             <div className="space-y-12">
               {/* Available Exams */}
 

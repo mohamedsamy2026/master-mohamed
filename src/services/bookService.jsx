@@ -1,3 +1,5 @@
+import { getCachedQuery, invalidateQueryPrefixes } from "../lib/queryCache";
+import { readComplete } from "../lib/completeRead";
 import { requireSupabase, unwrap, isBackendConfigured } from "../lib/supabaseClient";
 import { v4 as uuidv4 } from "uuid";
 import {deleteImage} from "./mediaService";
@@ -10,7 +12,11 @@ export function isBookAvailable(book) {
 }
 
 export async function getBooks() {
-  if(isBackendConfigured)return (await unwrap(requireSupabase().from("books").select("*").order("created_at",{ascending:false}))).map(toBook);
+  if (isBackendConfigured) return getCachedQuery("books:catalog", async () => {
+    const rows = await readComplete(count => requireSupabase().from("books")
+      .select("*", count ? { count: "exact" } : {}).order("created_at", { ascending: false }).order("id"));
+    return rows.map(toBook);
+  }, 30_000);
   return books.map((book) => ({ ...book }));
 }
 
@@ -22,12 +28,15 @@ export async function getBookById(bookId) {
 }
 
 export async function getBooksByStudentGrade(grade) {
-  if(isBackendConfigured)return (await unwrap(requireSupabase().from("books").select("*").eq("grade_id",grade))).map(toBook);
-  return books.filter((book) => String(book.grade) === String(grade));
+  if (grade === undefined || grade === null) return [];
+  return getCachedQuery(`books:grade:${grade}`, async () => {
+    if(isBackendConfigured)return (await unwrap(requireSupabase().from("books").select("*").eq("grade_id",grade))).map(toBook);
+    return books.filter((book) => String(book.grade) === String(grade));
+  }, 30_000);
 }
 
 // خدمات لوحة المستر
-export async function createBook(data) {
+async function __createBook(data) {
   if(isBackendConfigured){const row={title:data.title,description:data.description||"",grade_id:data.grade||null,category:data.category||null,price:Number(data.price||0),image_url:data.imageUrl||data.image||null,image_public_id:data.imagePublicId||null,availability:data.availability||"available"};return toBook(await unwrap(requireSupabase().from("books").insert(row).select().single()));}
 
   const book = {
@@ -41,7 +50,7 @@ export async function createBook(data) {
   return { ...book };
 }
 
-export async function updateBook(bookId, patch) {
+async function __updateBook(bookId, patch) {
   if(isBackendConfigured){const old=await getBookById(bookId);const m={title:"title",description:"description",grade:"grade_id",category:"category",price:"price",image:"image_url",imageUrl:"image_url",imagePublicId:"image_public_id",availability:"availability"};const row=Object.fromEntries(Object.entries(patch).filter(([k])=>m[k]).map(([k,v])=>[m[k],v]));const saved=toBook(await unwrap(requireSupabase().from("books").update(row).eq("id",bookId).select().single()));if(old?.imagePublicId&&saved.imagePublicId!==old.imagePublicId){try{await deleteImage(old.imagePublicId);}catch(error){console.warn('تعذّر تنظيف صورة الكتاب القديمة بعد حفظ التعديل.',error?.message);}}return saved;}
 
   const book = books.find((item) => String(item.id) === String(bookId));
@@ -53,7 +62,7 @@ export async function updateBook(bookId, patch) {
   return { ...book }; // عايز سؤال فيه
 }
 
-export async function deleteBook(bookId) {
+async function __deleteBook(bookId) {
   if(isBackendConfigured){const old=await getBookById(bookId);const done=(await unwrap(requireSupabase().from("books").delete().eq("id",bookId).select("id"))).length>0;if(done&&old?.imagePublicId){try{await deleteImage(old.imagePublicId);}catch(error){console.warn('تعذّر تنظيف صورة الكتاب المحذوف.',error?.message);}}return done;}
 
   const index = books.findIndex((item) => String(item.id) === String(bookId));
@@ -65,7 +74,7 @@ export async function deleteBook(bookId) {
   return true;
 }
 
-export async function deleteAllBooks() {
+async function __deleteAllBooks() {
   if(isBackendConfigured){const old=await getBooks();const rows=await unwrap(requireSupabase().from("books").delete().not("id","is",null).select("id"));for(const b of old)if(b.imagePublicId){try{await deleteImage(b.imagePublicId);}catch(error){console.warn('تعذّر تنظيف صورة كتاب محذوف.',error?.message);}}return rows.map(r=>r.id);}
 
   const ids = books.map((book) => book.id);
@@ -73,6 +82,29 @@ export async function deleteAllBooks() {
   books.splice(0, books.length);
 
   return ids;
+}
+
+
+// Invalidate catalogue for all grades following successful admin changes.
+export async function createBook(...args) {
+  const result = await __createBook(...args);
+  invalidateQueryPrefixes(["books:", "master:dashboard:", "master:list:"]);
+  return result;
+}
+export async function updateBook(...args) {
+  const result = await __updateBook(...args);
+  invalidateQueryPrefixes(["books:", "master:dashboard:", "master:list:"]);
+  return result;
+}
+export async function deleteBook(...args) {
+  const result = await __deleteBook(...args);
+  invalidateQueryPrefixes(["books:", "master:dashboard:", "master:list:"]);
+  return result;
+}
+export async function deleteAllBooks(...args) {
+  const result = await __deleteAllBooks(...args);
+  invalidateQueryPrefixes(["books:", "master:dashboard:", "master:list:"]);
+  return result;
 }
 
 function toBook(b){return {...b,grade:b.grade_id,image:b.image_url,imagePublicId:b.image_public_id};}

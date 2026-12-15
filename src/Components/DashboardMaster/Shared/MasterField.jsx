@@ -14,6 +14,8 @@ export default function MasterField({
   error,
   required = false,
   disabled = false,
+  readOnly = false,
+  lang,
   rows = 4,
   min,
   max,
@@ -34,6 +36,7 @@ export default function MasterField({
           value={value}
           onChange={handleChange}
           disabled={disabled}
+          required={required}
           className={inputClass}
         >
           {options.map((option) => (
@@ -50,6 +53,7 @@ export default function MasterField({
           rows={rows}
           placeholder={placeholder}
           disabled={disabled}
+          required={required}
           dir={dir}
           className={textareaClass}
         />
@@ -61,6 +65,9 @@ export default function MasterField({
           onChange={handleChange}
           placeholder={placeholder}
           disabled={disabled}
+          readOnly={readOnly}
+          lang={lang}
+          required={required}
           min={min}
           max={max}
           dir={dir}

@@ -1,3 +1,5 @@
+import PageLoadState from "../Shared/PageLoadState";
+import { toArabicError } from "../../utils/arabicErrors";
 import { useEffect, useRef, useState } from "react";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import {
@@ -16,22 +18,25 @@ import BookCard from "./BookCard";
 
 export default function BooksSection() {
   const [books, setBooks] = useState(null);
+  const [loadError, setLoadError] = useState("");
+  const [retryKey, setRetryKey] = useState(0);
   const swiperRef = useRef(null);
 
   useEffect(() => {
     let cancelled = false;
 
     async function loadBooks() {
+      setLoadError("");
       try {
         const allBooks = await getBooks();
 
         if (cancelled) return;
 
         setBooks(allBooks);
-      } catch {
+      } catch (error) {
         if (cancelled) return;
 
-        setBooks([]);
+        setLoadError(toArabicError(error, "تعذر تحميل البيانات. حاول مرة أخرى."));
       }
     }
 
@@ -40,10 +45,10 @@ export default function BooksSection() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [retryKey]);
 
-  if (books === null) {
-    return null;
+  if (books === null || loadError) {
+    return <div id="books"><PageLoadState loading={Boolean(!loadError)} error={loadError} label="جاري تحميل الكتب..." onRetry={() => setRetryKey((value) => value + 1)} className="pt-32 pb-20 lg:pt-36" /></div>;
   }
 
   return (

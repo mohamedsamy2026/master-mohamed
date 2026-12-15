@@ -1,6 +1,9 @@
 import { json, adminClient } from '../_shared/auth.ts';
-import { createDoc, delDoc, deleteBytes, getDoc, putDoc, uploadBytes, safeUid } from '../_shared/firebase.ts';
+import { createDoc, delDoc, getDoc, putDoc, uploadBytes, safeUid } from '../_shared/firebase.ts';
+import { probeMessage } from '../_shared/chatSync.mjs';
 import { telegram } from '../_shared/telegram.ts';
+import { readLimitedBytes, readLimitedJsonObject, RequestBodyError } from '../_shared/limitedJson.mjs';
+import { logFailure } from '../_shared/edgeSafety.mjs';
 import {
   deterministicTelegramMessageId,
   isAuthorizedTelegramActor,
@@ -23,16 +26,16 @@ async function downloadTelegramImage(fileId: string, mime: string) {
   }
   const token = Deno.env.get('TELEGRAM_BOT_TOKEN');
   if (!token) throw new Error('Telegram bot is not configured');
-  const response = await fetch(`https://api.telegram.org/file/bot${token}/${file.file_path}`);
+  const response = await fetch(`https://api.telegram.org/file/bot${token}/${file.file_path}`, { signal: AbortSignal.timeout(10_000) });
   if (!response.ok || Number(response.headers.get('Content-Length') || 0) > MAX_TELEGRAM_IMAGE_BYTES) {
     throw new Error('Telegram image download failed or is too large');
   }
-  const bytes = new Uint8Array(await response.arrayBuffer());
+  const bytes = await readLimitedBytes(response, MAX_TELEGRAM_IMAGE_BYTES);
   if (!validTelegramImageBytes(bytes, mime)) throw new Error('Unsupported or oversized Telegram image');
   return bytes;
 }
 
-Deno.serve(async (req) => {
+Deno.serve(async (req: Request) => {
   if (req.method !== 'POST') return json({ error: 'Method not allowed' }, 405);
   const secret = Deno.env.get('TELEGRAM_WEBHOOK_SECRET');
   if (!secret || secret.length < 16) return json({ error: 'Telegram webhook not configured' }, 503);
@@ -46,12 +49,10 @@ Deno.serve(async (req) => {
 
   let update: Record<string, any>;
   try {
-    const raw = await req.text();
-    if (raw.length > MAX_UPDATE_LENGTH) return json({ error: 'Update too large' }, 413);
-    update = JSON.parse(raw);
-    if (!update || typeof update !== 'object' || Array.isArray(update)) return json({ error: 'Invalid update' }, 400);
-  } catch {
-    return json({ error: 'Invalid update' }, 400);
+    update = await readLimitedJsonObject(req, MAX_UPDATE_LENGTH);
+  } catch (error) {
+    const oversized = error instanceof RequestBodyError && error.status === 413;
+    return json({ error: oversized ? 'Update too large' : 'Invalid update' }, oversized ? 413 : 400);
   }
 
   try {
@@ -110,10 +111,14 @@ Deno.serve(async (req) => {
       return json({ ok: true, noRecipient: true });
     }
     const uid = safeUid(candidate);
-    const { data: student, error: studentError } = await adminClient().from('profiles')
+    const db = adminClient();
+    const { data: student, error: studentError } = await db.from('profiles')
       .select('id').eq('id', uid).eq('role', 'student').maybeSingle();
     if (studentError) throw studentError;
-    if (!student || !(await getDoc(`chats/${uid}`))) {
+    const cleanup = await db.from('student_cleanup_items').select('student_id')
+      .eq('student_id', uid).is('done_at', null).maybeSingle();
+    if (cleanup.error) throw cleanup.error;
+    if (!student || cleanup.data || !(await getDoc(`chats/${uid}`))) {
       await notifyAdmin(authorizedChat, 'الطالب أو المحادثة غير موجودين. انتظر رسالة جديدة من الطالب.');
       return json({ ok: true, noRecipient: true });
     }
@@ -156,23 +161,20 @@ Deno.serve(async (req) => {
         return json({ ok: true, duplicate: true });
       }
     } catch (error) {
-      // A retry with this same update ID is safe; do not leave an orphan image on a failed save.
-      // If Firestore saved the document but the response timed out, preserve its image.
-      const persisted = await getDoc(messagePath).catch(() => null);
-      if (storagePath && !persisted) await deleteBytes(storagePath).catch(() => {});
-      throw error;
+      const probe = await probeMessage(() => getDoc(messagePath));
+      if (probe.state !== 'saved') throw error;
     }
 
     await putDoc(`telegram_processed/${updateId}`, { uid, messageId: id, processedAt: now }).catch((error) => {
-      console.error('Could not mark processed Telegram update', String(error));
+      logFailure('telegram_processed_ack', error);
     });
     // A failed Telegram acknowledgement must never roll back a saved student message.
     await notifyAdmin(authorizedChat, '✅ تم إرسال الرد للطالب.').catch((error) => {
-      console.error('Telegram reply acknowledgement failed', String(error));
+      logFailure('telegram_reply_ack', error);
     });
     return json({ ok: true });
   } catch (error) {
-    console.error('telegram-webhook failed', String(error));
+    logFailure('telegram_webhook', error);
     return json({ error: 'Could not process Telegram update' }, 500);
   }
 });

@@ -1,6 +1,6 @@
 import { toArabicError } from "../../utils/arabicErrors";
 import { useState } from "react";
-import { Link, useSearchParams } from "react-router-dom";
+import { Link, Navigate, useSearchParams } from "react-router-dom";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import {
   faCalendarDay,
@@ -18,6 +18,7 @@ import MasterPageHeader from "../../Components/DashboardMaster/Shared/MasterPage
 import MasterPagination from "../../Components/DashboardMaster/Shared/MasterPagination";
 import MasterSearchFilters from "../../Components/DashboardMaster/Shared/MasterSearchFilters";
 import MasterStatCard from "../../Components/DashboardMaster/Shared/MasterStatCard";
+import MasterStudentPicker from "../../Components/DashboardMaster/Shared/MasterStudentPicker";
 import MasterStatusBadge from "../../Components/DashboardMaster/Shared/MasterStatusBadge";
 import {
   dangerButtonClass,
@@ -26,6 +27,7 @@ import {
   softButtonClass,
 } from "../../Components/DashboardMaster/Shared/masterStyles";
 import useAsyncData from "../../hooks/useAsyncData";
+import useDebouncedValue from "../../hooks/useDebouncedValue";
 import downloadTextFile from "../../utils/downloadTextFile";
 import { formatDate } from "../../utils/formatters";
 import {
@@ -33,16 +35,27 @@ import {
   deleteMasterResult,
   exportMasterResultsCsv,
   getMasterResultsPage,
+  getMasterResultOptions,
   getMasterResultsSummary,
 } from "../../services/masterResultsService";
 
 const PAGE_SIZE = 15;
 
 export default function MasterResults() {
+  const [params] = useSearchParams();
+  const attemptId = params.get("request");
+  if (attemptId && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(attemptId)) {
+    return <Navigate replace to={`/dashboard-master/results/${attemptId}`} />;
+  }
+  return <MasterResultsList />;
+}
+
+function MasterResultsList() {
   const [searchParams] = useSearchParams();
   const legacyFilter = searchParams.get("filter") === "needs-review" ? "needs_review" : "all";
 
   const [search, setSearch] = useState("");
+  const debouncedSearch = useDebouncedValue(search);
   const [studentId, setStudentId] = useState("all");
   const [courseId, setCourseId] = useState("all");
   const [examId, setExamId] = useState(searchParams.get("examId") ?? "all");
@@ -55,12 +68,13 @@ export default function MasterResults() {
   const [deleteTarget, setDeleteTarget] = useState(null);
   const [isBusy, setIsBusy] = useState(false);
 
-  const filters = { search, studentId, courseId, examId, grade, status };
+  const filters = { search: debouncedSearch, studentId, courseId, examId, grade, status };
 
   const summaryState = useAsyncData(() => getMasterResultsSummary(), [refreshKey]);
-  const { data, loading, error } = useAsyncData(
+  const options = useAsyncData(() => getMasterResultOptions(), []);
+  const { data, loading, error, isFetching } = useAsyncData(
     () => getMasterResultsPage({ ...filters, page, pageSize: PAGE_SIZE }),
-    [search, studentId, courseId, examId, grade, status, page, refreshKey],
+    [debouncedSearch, studentId, courseId, examId, grade, status, page, refreshKey],
   );
 
   const summary = summaryState.data;
@@ -138,42 +152,42 @@ export default function MasterResults() {
 
         <MasterNotice onClose={() => setNotice("")}>{notice}</MasterNotice>
         <MasterNotice type="error" onClose={() => setActionError("")}>
-          {actionError || error}
+          {actionError || error || summaryState.error || options.error}
         </MasterNotice>
 
+        {isFetching && !loading && (
+          <p role="status" className="mb-3 text-sm font-bold text-gold/80">جاري تحديث النتائج...</p>
+        )}
+
         <div className="mb-4">
+          <div className="mb-3 max-w-sm">
+            <MasterStudentPicker optional value={studentId} onChange={changeFilter(setStudentId)} />
+          </div>
           <MasterSearchFilters
             search={search}
             onSearchChange={changeFilter(setSearch)}
             searchPlaceholder="ابحث باسم الطالب أو الامتحان..."
             filters={[
               {
-                id: "student",
-                label: "الطالب",
-                value: studentId,
-                onChange: changeFilter(setStudentId),
-                options: toOptions("الكل", data?.filterOptions.students),
-              },
-              {
                 id: "course",
                 label: "الكورس",
                 value: courseId,
                 onChange: changeFilter(setCourseId),
-                options: toOptions("الكل", data?.filterOptions.courses),
+                options: toOptions("الكل", options.data?.courses),
               },
               {
                 id: "exam",
                 label: "الامتحان",
                 value: examId,
                 onChange: changeFilter(setExamId),
-                options: toOptions("الكل", data?.filterOptions.exams),
+                options: toOptions("الكل", options.data?.exams),
               },
               {
                 id: "grade",
                 label: "الصف",
                 value: grade,
                 onChange: changeFilter(setGrade),
-                options: toOptions("الكل", data?.filterOptions.grades),
+                options: toOptions("الكل", options.data?.grades),
               },
               {
                 id: "status",
@@ -207,6 +221,8 @@ export default function MasterResults() {
 
         {loading ? (
           <MasterEmptyState title="جاري تحميل النتائج..." />
+        ) : error && !data ? (
+          <MasterEmptyState title="تعذر تحميل البيانات" description={error} />
         ) : data?.rows.length ? (
           <div className="overflow-hidden rounded-2xl border border-white/10 bg-[#0c1a2b]">
             <div className="hidden grid-cols-[1.2fr_1.5fr_1.2fr_0.7fr_0.7fr_1fr_0.8fr_auto] gap-4 border-b border-white/10 bg-white/[0.02] px-5 py-4 text-xs font-extrabold text-white/45 xl:grid">

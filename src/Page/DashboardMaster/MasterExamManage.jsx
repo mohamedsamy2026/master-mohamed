@@ -1,4 +1,5 @@
 import { toArabicError } from "../../utils/arabicErrors";
+import aiJsonPrompt from "../../data/stage12AiJsonPrompt.txt?raw";
 import { useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
@@ -541,6 +542,16 @@ export default function MasterExamManage() {
         {importModal && (
           <div className="space-y-4">
             <MasterNotice type="error">{importModal.error}</MasterNotice>
+            <div className="rounded-xl border border-gold/20 bg-gold/5 p-4 text-sm leading-7 text-white/70">
+              <p>عندك أسئلة في Word أو PDF؟ ابعتها للذكاء الاصطناعي مع التعليمات دي، وانسخ JSON الناتج هنا.</p>
+              <button type="button" className={`${softButtonClass} mt-3`} onClick={async () => {
+                try { await navigator.clipboard.writeText(aiJsonPrompt); }
+                catch { setImportModal((current) => ({ ...current, error: "تعذّر النسخ تلقائيًا. انسخ البرومبت يدويًا من الملف المرفق." })); }
+              }}>
+                نسخ برومبت للذكاء الاصطناعي
+              </button>
+              <p className="mt-2 text-xs text-gold">راجع الإجابات والدرجات بنفسك قبل النشر.</p>
+            </div>
 
             <label className="inline-flex min-h-10 cursor-pointer items-center rounded-lg border border-gold/20 bg-gold/10 px-4 text-xs font-extrabold text-gold transition hover:bg-gold hover:text-midnight">
               رفع ملف JSON

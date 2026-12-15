@@ -1,3 +1,5 @@
+import PageLoadState from "../Components/Shared/PageLoadState";
+import { toArabicError } from "../utils/arabicErrors";
 import { useEffect, useMemo, useState } from "react";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import { faArrowRight, faBookOpen } from "@fortawesome/free-solid-svg-icons";
@@ -11,6 +13,8 @@ import { getGrades } from "../services/gradeService";
 
 export default function Books() {
   const [books, setBooks] = useState(null);
+  const [loadError, setLoadError] = useState("");
+  const [retryKey, setRetryKey] = useState(0);
   const [grades, setGrades] = useState([]);
   const [selectedGrade, setSelectedGrade] = useState("all");
 
@@ -18,6 +22,7 @@ export default function Books() {
     let cancelled = false;
 
     async function loadBooks() {
+      setLoadError("");
       try {
         const [allBooks, allGrades] = await Promise.all([
           getBooks(),
@@ -28,10 +33,10 @@ export default function Books() {
 
         setBooks(allBooks);
         setGrades(allGrades);
-      } catch {
+      } catch (error) {
         if (cancelled) return;
 
-        setBooks([]);
+        setLoadError(toArabicError(error, "تعذر تحميل البيانات. حاول مرة أخرى."));
       }
     }
 
@@ -40,7 +45,7 @@ export default function Books() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [retryKey]);
 
   const gradeFilters = [
     { id: "all", label: "الكل" },
@@ -60,8 +65,8 @@ export default function Books() {
     return books.filter((book) => book.grade === selectedGrade);
   }, [books, selectedGrade]);
 
-  if (books === null) {
-    return null;
+  if (books === null || loadError) {
+    return <PageLoadState loading={Boolean(!loadError)} error={loadError} label="جاري تحميل الكتب والصفوف..." onRetry={() => setRetryKey((value) => value + 1)} className="pt-32" />;
   }
 
   return (

@@ -1,3 +1,4 @@
+import { getCachedQuery, invalidateQueryPrefixes } from "../lib/queryCache";
 import {isBackendConfigured,requireSupabase,unwrap} from "../lib/supabaseClient";
 import {camelize} from "../mappers/case";
 import { v4 as uuidv4 } from "uuid";
@@ -13,6 +14,48 @@ export async function getExamsByCourseId(courseId) {
   if(isBackendConfigured){return (await unwrap(requireSupabase().from("exams").select("*").eq("course_id",courseId).eq("published",true))).map(mapExam);}
 
   return exams.filter((exam) => String(exam.courseId) === String(courseId) && isPublished(exam));
+}
+
+// Load the published exams for all enrolled courses with one request (or a
+// small number of bounded batches), instead of one API request per course.
+export async function getExamsByCourseIds(courseIds) {
+  const ids = [...new Set((courseIds || []).filter(Boolean).map(String))].sort();
+  if (ids.length === 0) return [];
+  return getCachedQuery(`exams:published:courses:${JSON.stringify(ids)}`, async () => {
+    if (!isBackendConfigured) {
+      const selected = new Set(ids);
+      return exams.filter((exam) => selected.has(String(exam.courseId)) && isPublished(exam));
+    }
+    const client = requireSupabase();
+    const all = [];
+    for (let start = 0; start < ids.length; start += 50) {
+      const rows = await unwrap(client.from("exams").select("*")
+        .in("course_id", ids.slice(start, start + 50)).eq("published", true));
+      all.push(...rows.map(mapExam));
+    }
+    return all;
+  }, 20_000);
+}
+
+// Batch the student's result-history exam details (instead of N requests).
+// Deleted or unpublished exams are intentionally omitted: history fallback remains.
+export async function getExamsByIds(examIds) {
+  const ids = [...new Set((examIds || []).filter(Boolean).map(String))].sort();
+  if (!ids.length) return [];
+  return getCachedQuery(`exams:published:ids:${JSON.stringify(ids)}`, async () => {
+    if (!isBackendConfigured) {
+      const selected = new Set(ids);
+      return exams.filter((exam) => selected.has(String(exam.id)) && isPublished(exam));
+    }
+    const client = requireSupabase();
+    const all = [];
+    for (let start = 0; start < ids.length; start += 50) {
+      const rows = await unwrap(client.from("exams").select("*")
+        .in("id", ids.slice(start, start + 50)).eq("published", true));
+      all.push(...rows.map(mapExam));
+    }
+    return all;
+  }, 20_000);
 }
 
 export async function getExamById(examId) {
@@ -36,7 +79,7 @@ export async function getAnyExamById(examId) {
   return exam ? { ...exam } : null;
 }
 
-export async function createExam(data) {
+async function __createExam(data) {
   if(isBackendConfigured){const row={course_id:data.courseId,unit_id:data.unitId||null,title:data.title,duration_minutes:Number(data.durationMinutes||60),starts_at:data.startsAt||null,ends_at:data.endsAt||null,published:Boolean(data.published)};return mapExam(await unwrap(requireSupabase().from("exams").insert(row).select().single()));}
 
   const newExam = {
@@ -51,7 +94,7 @@ export async function createExam(data) {
   return { ...newExam };
 }
 
-export async function updateExam(examId, patch) {
+async function __updateExam(examId, patch) {
   if(isBackendConfigured){const m={courseId:"course_id",unitId:"unit_id",title:"title",durationMinutes:"duration_minutes",startsAt:"starts_at",endsAt:"ends_at",published:"published"};const row=Object.fromEntries(Object.entries(patch).filter(([k])=>m[k]).map(([k,v])=>[m[k],v]));return mapExam(await unwrap(requireSupabase().from("exams").update(row).eq("id",examId).select().single()));}
 
   const exam = exams.find((item) => String(item.id) === String(examId));
@@ -63,7 +106,7 @@ export async function updateExam(examId, patch) {
   return { ...exam };
 }
 
-export async function deleteExam(examId) {
+async function __deleteExam(examId) {
   if(isBackendConfigured){return (await unwrap(requireSupabase().from("exams").delete().eq("id",examId).select("id"))).length>0;}
 
   const index = exams.findIndex((item) => String(item.id) === String(examId));
@@ -75,7 +118,7 @@ export async function deleteExam(examId) {
   return true;
 }
 
-export async function deleteExamsByCourseId(courseId) {
+async function __deleteExamsByCourseId(courseId) {
   if(isBackendConfigured){return (await unwrap(requireSupabase().from("exams").delete().eq("course_id",courseId).select("id"))).map(r=>r.id);}
 
   const removedIds = [];
@@ -90,7 +133,7 @@ export async function deleteExamsByCourseId(courseId) {
   return removedIds;
 }
 
-export async function deleteAllExams() {
+async function __deleteAllExams() {
   if(isBackendConfigured){return (await unwrap(requireSupabase().from("exams").delete().not("id","is",null).select("id"))).map(r=>r.id);}
 
   const ids = exams.map((exam) => exam.id);
@@ -101,7 +144,7 @@ export async function deleteAllExams() {
 }
 
 // لما وحدة تتحذف، الامتحانات المرتبطة بيها تتحول لمراجعة عامة
-export async function detachExamsFromUnit(unitId, fallbackSectionTitle) {
+async function __detachExamsFromUnit(unitId, fallbackSectionTitle) {
   if(isBackendConfigured){return (await unwrap(requireSupabase().from("exams").update({unit_id:null}).eq("unit_id",unitId).select("id"))).length;}
 
   let count = 0;
@@ -115,6 +158,39 @@ export async function detachExamsFromUnit(unitId, fallbackSectionTitle) {
   });
 
   return count;
+}
+
+
+// Content changes must not leave stale published exam lists.
+export async function createExam(...args) {
+  const result = await __createExam(...args);
+  invalidateQueryPrefixes(["exams:published:", "master:dashboard:"]);
+  return result;
+}
+export async function updateExam(...args) {
+  const result = await __updateExam(...args);
+  invalidateQueryPrefixes(["exams:published:", "master:dashboard:"]);
+  return result;
+}
+export async function deleteExam(...args) {
+  const result = await __deleteExam(...args);
+  invalidateQueryPrefixes(["exams:published:", "master:dashboard:"]);
+  return result;
+}
+export async function deleteExamsByCourseId(...args) {
+  const result = await __deleteExamsByCourseId(...args);
+  invalidateQueryPrefixes(["exams:published:", "master:dashboard:"]);
+  return result;
+}
+export async function deleteAllExams(...args) {
+  const result = await __deleteAllExams(...args);
+  invalidateQueryPrefixes(["exams:published:", "master:dashboard:"]);
+  return result;
+}
+export async function detachExamsFromUnit(...args) {
+  const result = await __detachExamsFromUnit(...args);
+  invalidateQueryPrefixes(["exams:published:", "master:dashboard:"]);
+  return result;
 }
 
 function mapExam(r){return {...camelize(r),totalQuestions:r.total_questions||0};}

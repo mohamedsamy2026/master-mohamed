@@ -4,6 +4,7 @@ import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 
 import MasterEmptyState from "../../Components/DashboardMaster/Shared/MasterEmptyState";
 import MasterField from "../../Components/DashboardMaster/Shared/MasterField";
+import MasterExamDateTimeField from "../../Components/DashboardMaster/Shared/MasterExamDateTimeField";
 import MasterNotice from "../../Components/DashboardMaster/Shared/MasterNotice";
 import MasterPageHeader from "../../Components/DashboardMaster/Shared/MasterPageHeader";
 import {
@@ -118,21 +119,17 @@ export default function MasterExamForm() {
               required
             />
             <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
-              <MasterField
+              <MasterExamDateTimeField
                 label="يبدأ في"
                 name="startsAt"
-                type="datetime-local"
                 value={form.startsAt}
                 onChange={update}
-                required
               />
-              <MasterField
+              <MasterExamDateTimeField
                 label="ينتهي في"
                 name="endsAt"
-                type="datetime-local"
                 value={form.endsAt}
                 onChange={update}
-                required
               />
             </div>
             <MasterField
@@ -142,8 +139,8 @@ export default function MasterExamForm() {
               value={String(form.published)}
               onChange={(name, value) => update(name, value === "true")}
               options={[
-                { value: "false", label: "غير منشور (مخفي عن الطلاب)" },
                 { value: "true", label: "منشور (ظاهر للطلاب)" },
+                { value: "false", label: "غير منشور (مخفي عن الطلاب)" },
               ]}
               hint="الامتحان مسموح للطالب مرة واحدة فقط."
             />

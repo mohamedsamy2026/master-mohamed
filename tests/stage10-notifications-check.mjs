@@ -17,13 +17,27 @@ pass('Notification job endpoint refuses missing/short/invalid secrets', () => {
 pass('Each event creates a bounded and readable Arabic message', () => {
   const body = { entity_id: uuid, payload: { title: 'درس التاريخ\nملاحظات', reference: 'BK-0001', amount: 25 } };
   for (const event_type of ['subscription_request', 'book_request', 'essay_review']) {
-    const message = notificationMessage({ ...body, event_type });
+    const message = notificationMessage({ ...body, event_type }, '001234567890');
     assert.match(message, /🔔/);
     assert.ok(!message.includes('\nملاحظات'));
-    if (event_type === 'essay_review') assert.ok(!message.includes('القيمة:'));
-    else assert.ok(message.includes('25.00'));
+    if (event_type === 'essay_review') {
+      assert.ok(!message.includes('القيمة:'));
+      assert.ok(!message.includes('رقم عملية التحويل:'));
+    } else {
+      assert.ok(message.includes('القيمة: 25 ج.م'));
+      assert.ok(message.includes('رقم عملية التحويل: 001234567890'));
+    }
+    assert.ok(!message.includes('رقم الطلب:'));
   }
   assert.throws(() => notificationMessage({ ...body, event_type: 'invalid' }));
+});
+pass('Transfer formatting preserves leading zeroes and real price fractions', () => {
+  const job = { event_type: 'book_request', payload: { amount: '150.50' } };
+  assert.ok(notificationMessage(job, '000ABC-123').includes('رقم عملية التحويل: 000ABC-123'));
+  assert.ok(notificationMessage(job, '000ABC-123').includes('القيمة: 150.5 ج.م'));
+  assert.ok(notificationMessage({ ...job, payload: { amount: '150.25' } }, '123').includes('القيمة: 150.25 ج.م'));
+  assert.ok(!notificationMessage(job, '123\nINJECT').includes('\nINJECT'));
+  assert.ok(!notificationMessage(job).includes('رقم عملية التحويل:'));
 });
 pass('Links stay on the configured HTTPS origin and preserve event IDs', () => {
   const base = { entity_id: uuid, payload: {} };
@@ -64,7 +78,7 @@ for (const [name, check] of [
   ['Storage metrics are admin-only and use no public mock data', () =>
     assert.ok(storage.includes('requireAdmin(req)') && !client.includes('storageUsage from'))],
   ['Dashboard displays real notification counts and last Cron run', () =>
-    assert.ok(settings.includes('data.notifications.delivered') && settings.includes('workerLastRunAt'))],
+    assert.ok(settings.includes('storageData.notifications.delivered') && settings.includes('workerLastRunAt'))],
   ['Browser roles cannot read the internal queue/status tables', () =>
     assert.match(migration, /revoke all on public\.notification_worker_status from public, anon, authenticated/i)],
 ]) pass(name, check);

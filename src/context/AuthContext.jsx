@@ -1,54 +1,125 @@
-import { useEffect, useRef, useState } from "react";
+import { clearQueryCache } from "../lib/queryCache";
+import { clearStudentDrafts } from "../utils/examAttempt";
+import { clearChatImageCache } from "../lib/chatImageCache";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { AuthContext } from "./authContextValue";
 import { supabase } from "../lib/supabaseClient";
+import { clearProfileCache, loadProfileCached } from "../lib/profileCache";
 
 export function AuthProvider({ children }) {
   const [session, setSession] = useState(null);
   const [profile, setProfile] = useState(null);
   const [loading, setLoading] = useState(Boolean(supabase));
+  const [profileError, setProfileError] = useState("");
   const requestId = useRef(0);
+  const mounted = useRef(false);
+  const lastUserId = useRef(undefined);
+  const lastStatus = useRef("idle");
 
-  useEffect(() => {
-    if (!supabase) return;
-    let mounted = true;
+  const loadSession = useCallback(async (nextSession, force = false) => {
+    if (!mounted.current || !supabase) return null;
+    const userId = nextSession?.user?.id ?? null;
+    setSession(nextSession);
 
-    const loadSession = async (nextSession) => {
-      const currentRequest = ++requestId.current;
-      if (!mounted) return;
-      setLoading(true);
-      setSession(nextSession);
+    // SIGNED_IN can be emitted several times for the same user. Only an
+    // explicit retry or USER_UPDATED should reload a successfully loaded user.
+    if (!force && lastUserId.current === userId &&
+        (lastStatus.current === "loading" || lastStatus.current === "success")) {
+      return null;
+    }
+    // Cache is memory-only and must never cross an account boundary.
+    if (lastUserId.current !== userId) {
+      clearStudentDrafts(lastUserId.current);
+      clearQueryCache();
+      clearChatImageCache();
+    }
+    lastUserId.current = userId;
+    const currentRequest = ++requestId.current;
+    setProfileError("");
+
+    if (!userId) {
+      clearProfileCache();
+      lastStatus.current = "success";
       setProfile(null);
-      if (!nextSession?.user?.id) {
-        if (mounted && currentRequest === requestId.current) setLoading(false);
-        return;
+      setLoading(false);
+      return null;
+    }
+
+    lastStatus.current = "loading";
+    setLoading(true);
+    try {
+      const nextProfile = await loadProfileCached(
+        userId,
+        async () => {
+          const { data, error } = await supabase
+            .from("profiles").select("*").eq("id", userId).single();
+          if (error) throw error;
+          return data;
+        },
+        { force },
+      );
+      if (mounted.current && currentRequest === requestId.current) {
+        setProfile(nextProfile);
+        lastStatus.current = "success";
       }
-
-      try {
-        const { data, error } = await supabase
-          .from("profiles")
-          .select("*")
-          .eq("id", nextSession.user.id)
-          .single();
-        if (error) throw error;
-        if (mounted && currentRequest === requestId.current) setProfile(data);
-      } catch {
-        if (mounted && currentRequest === requestId.current) setProfile(null);
-      } finally {
-        if (mounted && currentRequest === requestId.current) setLoading(false);
+      return nextProfile;
+    } catch {
+      if (mounted.current && currentRequest === requestId.current) {
+        // A failed request is not a sign-out. Keep the session and expose Retry.
+        setProfile(null);
+        setProfileError("تعذّر تحميل صلاحيات الحساب. تحقق من الاتصال ثم حاول مجددًا.");
+        lastStatus.current = "error";
       }
-    };
-
-    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, nextSession) => {
-      // Run queries outside Supabase's auth-state callback to avoid deadlocks.
-      setTimeout(() => { if (mounted) void loadSession(nextSession); }, 0);
-    });
-    void supabase.auth.getSession().then(({ data, error }) => {
-      if (mounted && !error) void loadSession(data.session);
-      else if (mounted) setLoading(false);
-    }).catch(() => { if (mounted) setLoading(false); });
-
-    return () => { mounted = false; requestId.current += 1; subscription.unsubscribe(); };
+      return null;
+    } finally {
+      if (mounted.current && currentRequest === requestId.current) setLoading(false);
+    }
   }, []);
 
-  return <AuthContext.Provider value={{ session, profile, loading }}>{children}</AuthContext.Provider>;
+  const refreshProfile = useCallback(async () => {
+    if (!supabase) return null;
+    const { data, error } = await supabase.auth.getSession();
+    if (error) {
+      setProfileError("تعذّر التحقق من الجلسة. حاول مجددًا.");
+      return null;
+    }
+    return loadSession(data.session, true);
+  }, [loadSession]);
+
+  useEffect(() => {
+    if (!supabase) return undefined;
+    mounted.current = true;
+    let active = true;
+    // StrictMode may mount, clean up and mount again in development.
+    // Do not let the first subscription's pending callbacks run in the second.
+    lastUserId.current = undefined;
+    lastStatus.current = "idle";
+
+    // Supabase v2 emits INITIAL_SESSION; no separate getSession on mount.
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((event, nextSession) => {
+      if (event === "PASSWORD_RECOVERY") {
+        sessionStorage.setItem('alghazi:recovery-time', String(Date.now()));
+        if (nextSession?.user?.id) sessionStorage.setItem('alghazi:recovery-user', nextSession.user.id);
+      }
+      // Queries inside this callback can deadlock Supabase's auth lock.
+      setTimeout(() => {
+        if (active && mounted.current) void loadSession(nextSession, event === "USER_UPDATED");
+      }, 0);
+    });
+
+    return () => {
+      active = false;
+      mounted.current = false;
+      lastUserId.current = undefined;
+      lastStatus.current = "idle";
+      requestId.current += 1;
+      subscription.unsubscribe();
+    };
+  }, [loadSession]);
+
+  return (
+    <AuthContext.Provider value={{ session, profile, loading, profileError, refreshProfile }}>
+      {children}
+    </AuthContext.Provider>
+  );
 }

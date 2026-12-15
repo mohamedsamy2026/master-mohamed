@@ -9,7 +9,14 @@
     "lint": "eslint .",
     "preview": "vite preview",
     "check:structure": "node tests/check-project.mjs",
-    "check:preflight": "node scripts/preflight.mjs"
+    "check:preflight": "node scripts/preflight.mjs",
+    "test:stage6-10": "node --test tests/stage6-source-check.mjs tests/stage7-media-check.mjs tests/stage8-chat-check.mjs tests/stage9-telegram-check.mjs tests/stage10-notifications-check.mjs",
+    "test:stage11": "node --test tests/stage11-*.test.mjs",
+    "test:stage12": "node --test tests/stage12-*.test.mjs",
+    "test:core": "node --test tests/core-*.test.mjs",
+    "test:final:edge": "node --experimental-transform-types --test --test-isolation=none tests/final/edge.test.mjs",
+    "test:local": "npm run test:stage6-10 && npm run test:stage11 && npm run test:stage12 && npm run test:core",
+    "test": "npm run test:local"
   },
   "dependencies": {
     "@fontsource/cairo": "^5.3.0",

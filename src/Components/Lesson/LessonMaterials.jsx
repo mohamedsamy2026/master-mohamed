@@ -1,4 +1,4 @@
-import { getGoogleDriveFileId } from "../../utils/lessonMediaUrls";
+import { getGoogleDriveFileId, getGoogleDriveFolderId } from "../../utils/lessonMediaUrls";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import {
   faArrowDown,
@@ -14,8 +14,11 @@ export default function LessonMaterials({
   }
 
   const fileId = getGoogleDriveFileId(materialUrl);
-  if (!fileId) return null;
-  const downloadUrl = `https://drive.google.com/file/d/${fileId}/view`;
+  const folderId = getGoogleDriveFolderId(materialUrl);
+  if (!fileId && !folderId) return null;
+  const downloadUrl = fileId
+    ? `https://drive.google.com/file/d/${fileId}/view`
+    : `https://drive.google.com/drive/folders/${folderId}`;
 
   return (
     <section className="rounded-2xl border border-white/10 bg-[#0c1a2b] p-5 shadow-[0_18px_50px_rgba(0,0,0,0.14)] sm:p-6">
@@ -42,7 +45,7 @@ export default function LessonMaterials({
           rel="noopener noreferrer"
           className="inline-flex items-center justify-center gap-2 rounded-xl border border-gold/20 bg-gold/10 px-5 py-3 text-sm font-extrabold text-gold transition-all duration-300 hover:bg-gold hover:text-midnight"
         >
-          فتح الملزمة
+          {folderId ? "فتح مجلد الملزمة" : "فتح الملزمة"}
           <FontAwesomeIcon icon={faArrowDown} />
         </a>
       </div>

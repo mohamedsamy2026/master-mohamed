@@ -1,4 +1,6 @@
 import {isBackendConfigured,requireSupabase,unwrap} from "../lib/supabaseClient";
+import { adminRpcPageResult, callOptionalAdminRpc, getAdminCachedRead } from "../lib/adminRpc";
+import { advanceStudentCleanup } from "./studentCleanupService";
 import {
   getStudents,
   getStudentById,
@@ -10,6 +12,7 @@ import { getAllCourses } from "./courseService";
 import { getExams } from "./examService";
 import {
   getEnrollments,
+  getEnrollmentsByStudentId,
   deleteEnrollmentsByStudentId,
   isEnrollmentActive,
 } from "./enrollmentService";
@@ -28,7 +31,7 @@ import { getLessonAccessByStudentId, deleteLessonAccessByStudentId } from "./les
 import { getBooks } from "./bookService";
 import { getGrades } from "./gradeService";
 import { deleteBookPurchasesByStudentId } from "./bookPurchasesService";
-import { getUnitsByCourseId } from "./lessonService";
+import { getLessonLabels } from "./lessonService";
 import { getGradeLabel } from "../utils/gradeUtils";
 import {
   ENROLLMENT_STATUS_LABELS,
@@ -68,9 +71,11 @@ export async function getMasterStudentGradeOptions() {
   return grades.map((grade) => ({ id: grade.id, label: grade.label }));
 }
 
-export async function getMasterStudentsSummary() {
+async function __getMasterStudentsSummary() {
+  const serverSummary = await callOptionalAdminRpc("admin_students_summary");
+  if (serverSummary) return serverSummary;
   const [students, enrollments, subscriptionRequests, bookRequests] = await Promise.all([
-    getStudents(),
+    getStudents({ complete: true }),
     getEnrollments(),
     getSubscriptionRequests(),
     getBookPurchaseRequests(),
@@ -94,7 +99,7 @@ export async function getMasterStudentsSummary() {
   };
 }
 
-export async function getMasterStudentsPage({
+async function __getMasterStudentsPage({
   search = "",
   grade = "all",
   subscriptionStatus = "all",
@@ -107,11 +112,12 @@ export async function getMasterStudentsPage({
         p_search:search,p_grade:String(grade),p_status:subscriptionStatus,p_page:Number(page),p_size:Number(pageSize)
       })),getMasterStudentGradeOptions()
     ]);
-    return {rows:(data.rows||[]).map(row=>{
+    const rows = data.rows.map(row=>{
       const status=Number(row.activeCourseCount)>0?'active':'inactive';
       return {...row,gradeLabel:getGradeLabel(row.grade),governorate:row.governorate??UNKNOWN,
         subscriptionStatus:status,subscriptionLabel:getLabel(SUBSCRIPTION_STATUS_LABELS,status)};
-    }),pagination:{page:data.page,pageSize:data.pageSize,pageCount:data.pageCount,total:data.total},gradeOptions};
+    });
+    return { ...adminRpcPageResult(data, rows), gradeOptions };
   }
   const [students, courses, enrollments, gradeOptions] = await Promise.all([
     getStudents(),
@@ -200,7 +206,7 @@ export async function getMasterStudentDetails(studentId) {
     getStudentById(studentId),
     getAllCourses(),
     getExams(),
-    getEnrollments(),
+    getEnrollmentsByStudentId(studentId),
     getResultsByStudentId(studentId),
     getSubscriptionRequestsByStudentId(studentId),
     getBookPurchaseRequestsByStudentId(studentId),
@@ -213,16 +219,9 @@ export async function getMasterStudentDetails(studentId) {
   const coursesById = new Map(courses.map((item) => [String(item.id), item]));
   const examsById = new Map(exams.map((item) => [String(item.id), item]));
   const booksById = new Map(books.map((item) => [String(item.id), item]));
-  const studentEnrollments = enrollments.filter(
-    (item) => String(item.studentId) === String(studentId),
-  );
-  const unitsByCourse = new Map();
-
-  await Promise.all(
-    [...new Set(lessonAccess.map((item) => String(item.courseId)))].map(async (courseId) => {
-      unitsByCourse.set(courseId, await getUnitsByCourseId(courseId));
-    }),
-  );
+  const studentEnrollments = enrollments;
+  const lessonLabels = await getLessonLabels(lessonAccess.map(item=>item.lessonId));
+  const lessonsById = new Map(lessonLabels.map(lesson=>[String(lesson.id),lesson]));
 
   const enrollmentDetails = studentEnrollments.map((enrollment) => ({
     id: enrollment.id,
@@ -237,7 +236,7 @@ export async function getMasterStudentDetails(studentId) {
     endsAt: enrollment.endsAt ?? null,
   }));
 
-  const resultDetails = results
+  const resultDetails = [...results]
     .sort((a, b) => dateSortDescending(a.submittedAt, b.submittedAt))
     .map((result) => {
       const exam = examsById.get(String(result.examId));
@@ -279,10 +278,7 @@ export async function getMasterStudentDetails(studentId) {
   ].sort((a, b) => dateSortDescending(a.createdAt, b.createdAt));
 
   const lessonDetails = lessonAccess.map((access) => {
-    const units = unitsByCourse.get(String(access.courseId)) ?? [];
-    const lesson = units
-      .flatMap((unit) => unit.lessons ?? [])
-      .find((item) => String(item.id) === String(access.lessonId));
+    const lesson = lessonsById.get(String(access.lessonId));
     return {
       id: access.id,
       courseTitle: coursesById.get(String(access.courseId))?.title ?? UNKNOWN,
@@ -343,15 +339,25 @@ export async function deleteMasterStudent(studentId) {
   const student = await getStudentById(studentId);
   if (!student) throw new Error("الطالب غير موجود.");
   if(!isBackendConfigured)await deleteStudentRecords(studentId);
-  await deleteStudent(studentId);
-  return { id: student.id, name: student.name };
+  const result = await deleteStudent(studentId);
+  return { id: student.id, name: student.name, done: !isBackendConfigured || result.done,
+    failure: result?.failure, telegramWarnings: result?.telegramWarnings ?? 0 };
 }
 
 export async function deleteAllMasterStudents() {
+  if (isBackendConfigured) return { batch: await advanceStudentCleanup("start") };
   const students = await getStudents();
-  if(isBackendConfigured){for(const student of students)await deleteStudent(student.id);return {deletedStudents:students.length,relatedRecordsDeleted:null};}
   let relatedRecordsDeleted = 0;
   for (const student of students) relatedRecordsDeleted += await deleteStudentRecords(student.id);
   const deletedStudents = await deleteAllStudents();
   return { deletedStudents: deletedStudents.length, relatedRecordsDeleted };
+}
+
+
+// Cache by authenticated admin and exact filter set; invalidated on writes.
+export function getMasterStudentsSummary() {
+  return getAdminCachedRead("getMasterStudentsSummary", () => __getMasterStudentsSummary());
+}
+export function getMasterStudentsPage(filters = {}) {
+  return getAdminCachedRead(`getMasterStudentsPage:${JSON.stringify(filters)}`, () => __getMasterStudentsPage(filters));
 }

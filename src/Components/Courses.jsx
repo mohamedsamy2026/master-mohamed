@@ -26,25 +26,30 @@ import DashboardEmptyState from "../Components/DashboardStudent/EmptyState";
 
 // Hooks
 
+import PageLoadState from "./Shared/PageLoadState";
+import { toArabicError } from "../utils/arabicErrors";
 import { useEffect, useState } from "react";
 
 export default function Courses() {
   const [courses, setCourses] = useState(null);
+  const [loadError, setLoadError] = useState("");
+  const [retryKey, setRetryKey] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
 
     async function loadCourses() {
+      setLoadError("");
       try {
         const allCourses = await getCourses();
 
         if (cancelled) return;
 
         setCourses(allCourses);
-      } catch {
+      } catch (error) {
         if (cancelled) return;
 
-        setCourses([]);
+        setLoadError(toArabicError(error, "تعذر تحميل البيانات. حاول مرة أخرى."));
       }
     }
 
@@ -53,10 +58,10 @@ export default function Courses() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [retryKey]);
 
-  if (courses === null) {
-    return null;
+  if (courses === null || loadError) {
+    return <div id="courses"><PageLoadState loading={Boolean(!loadError)} error={loadError} label="جاري تحميل الكورسات..." onRetry={() => setRetryKey((value) => value + 1)} className="pt-32 pb-20 lg:pt-36" /></div>;
   }
 
   return (
@@ -227,6 +232,7 @@ export default function Courses() {
                 <div className="relative aspect-video overflow-hidden bg-[#071321]">
                   <img
                     src={course.image}
+                    loading="lazy" decoding="async"
                     alt={`صورة ${course.title}`}
                     className="
                       h-full

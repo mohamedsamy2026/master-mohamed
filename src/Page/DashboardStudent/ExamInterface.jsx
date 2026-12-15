@@ -1,7 +1,12 @@
+import { notifyError } from "../../lib/notifications";
 import { toArabicError } from "../../utils/arabicErrors";
+import PageLoadState from "../../Components/Shared/PageLoadState";
 import { getExamAvailability } from "../../utils/examAvailability";
 import {isBackendConfigured} from "../../lib/supabaseClient";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useAuth } from "../../context/authContextValue";
+import { getOpenExamSessions, openExamSession, saveExamDraft } from "../../services/examSessionService";
+import { confirmExamSubmission, createDraftWriter, draftKey, removeDraft, restoreAnswers } from "../../utils/examAttempt";
 
 import { Link, useNavigate, useParams } from "react-router-dom";
 
@@ -36,105 +41,133 @@ import {
 
 export default function ExamInterface() {
   const { examId } = useParams();
+  const { profile } = useAuth();
+  const [retryKey, setRetryKey] = useState(0);
+  const retry = useCallback(() => setRetryKey(n => n + 1), []);
+  return <ExamPage key={`${profile?.id}:${examId}:${retryKey}`} examId={examId} studentId={profile?.id} retry={retry} />;
+}
 
+async function loadAttempt(examId, studentId) {
+  const exam = await getExamById(examId);
+  if (!exam) return studentId && await hasSubmittedExam(studentId, examId) ? { submitted: true } : null;
+  if (isBackendConfigured) {
+    if (!studentId) throw new Error("تعذّر التحقق من حساب الطالب.");
+    const session = await openExamSession(examId);
+    const key = draftKey(studentId, examId);
+    if (session.status === "submitted") {
+      removeDraft(key);
+      return { submitted: true };
+    }
+    const restored = session.status === "active"
+      ? restoreAnswers(session, key)
+      : { answers: session.draft_answers ?? {} };
+    return { exam, studentId, session, key, ...restored };
+  }
+
+  // The existing offline demo has no server. Never use this branch on RPC failure.
+  const student = await getCurrentStudent();
+  if (!student || !await isStudentEnrolled(student.id, exam.courseId)) return null;
+  if (await hasSubmittedExam(student.id, examId)) return { submitted: true };
+  if (getExamAvailability(exam) !== "available") return null;
+  const questions = await getQuestionsByExamId(examId);
+  const deadline = performance.now() + Number(exam.durationMinutes) * 60_000;
+  return { exam, studentId: student.id, session: { questions, deadline }, answers: {} };
+}
+
+function ExamPage({ examId, studentId, retry }) {
+  const [attempt, setAttempt] = useState();
+  const [loadError, setLoadError] = useState("");
   const navigate = useNavigate();
 
-  const [exam, setExam] = useState(undefined);
+  useEffect(() => {
+    let active = true;
+    loadAttempt(examId, studentId).then(data => {
+      if (!active) return;
+      if (data?.submitted) navigate(`/exam-result/${examId}`, { replace: true });
+      else setAttempt(data);
+    }).catch(error => {
+      if (active) setLoadError(toArabicError(error, "تعذر تحميل الاختبار أو التحقق من صلاحيتك."));
+    });
+    return () => { active = false; };
+  }, [examId, studentId, navigate]);
 
-  const [examQuestions, setExamQuestions] = useState([]);
+  if (loadError || attempt === undefined) {
+    return <PageLoadState loading={!loadError} error={loadError} label="جاري تحميل الاختبار والتحقق من صلاحيتك..." onRetry={retry} className="pt-24" />;
+  }
+  if (attempt && (attempt.session.questions.length || attempt.session.status === "expired")) {
+    return <ExamWorkspace attempt={attempt} retry={retry} />;
+  }
+  return <UnavailableExam />;
+}
 
-  const [accessStatus, setAccessStatus] = useState("loading");
-
+function ExamWorkspace({ attempt, retry }) {
+  const { exam, studentId, session, key } = attempt;
+  const examId = exam.id;
+  const examQuestions = session.questions;
+  const navigate = useNavigate();
   const [currentIndex, setCurrentIndex] = useState(0);
-
-  const [answers, setAnswers] = useState({});
-
+  const [answers, setAnswers] = useState(attempt.answers);
+  const answersRef = useRef(attempt.answers);
   const [showSubmitConfirmation, setShowSubmitConfirmation] = useState(false);
-
-  const answersRef = useRef(answers);
+  const [saveState, setSaveState] = useState("");
+  const [sync, setSync] = useState("");
+  const [deadline, setDeadline] = useState(session.deadline);
+  const deadlineRef = useRef(session.deadline);
+  const writer = useRef(null);
+  const mounted = useRef(false);
+  const isSubmittingRef = useRef(false);
+  const expired = session.status === "expired";
 
   useEffect(() => {
-    answersRef.current = answers;
-  }, [answers]);
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
 
   useEffect(() => {
-    let cancelled = false;
+    if (!isBackendConfigured || expired) return;
+    let active = true;
+    let checking = false;
+    const draft = createDraftWriter({
+      session, key, answers: attempt.answers,
+      deadline: () => deadlineRef.current,
+      save: (snapshot, revision) => saveExamDraft(examId, snapshot, revision),
+      report: setSync,
+    });
+    writer.current = draft;
 
-    async function loadExamData() {
+    async function checkClock() {
+      if (checking || isSubmittingRef.current) return;
+      checking = true;
       try {
-        const [currentExam, currentStudent] = await Promise.all([
-          getExamById(examId),
-          getCurrentStudent(),
-        ]);
-        if (cancelled) return;
-        setExam(currentExam);
-
-        if (!currentExam) {
-          setAccessStatus("missing");
-          return;
-        }
-
-        if (!currentStudent) {
-          setAccessStatus("denied");
-          return;
-        }
-
-        const enrolled = await isStudentEnrolled(
-          currentStudent.id,
-          currentExam.courseId,
-        );
-
-        if (cancelled) return;
-
-        // الامتحان مسموح مرة واحدة فقط: لو اتسلّم قبل كده نوديه للنتيجة
-        const alreadySubmitted = await hasSubmittedExam(
-          currentStudent.id,
-          currentExam.id,
-        );
-
-        if (cancelled) return;
-
-        if (alreadySubmitted) {
-          setAccessStatus("submitted");
-          return;
-        }
-
-        const canAccess = enrolled && getExamAvailability(currentExam) === "available";
-        if (!canAccess) {
-          setAccessStatus("denied");
-          return;
-        }
-        const currentQuestions = await getQuestionsByExamId(examId);
-        if (cancelled) return;
-        setExamQuestions(currentQuestions);
-        setAccessStatus("allowed");
-      } catch {
-        if (cancelled) return;
-
-        setExam(null);
-        setExamQuestions([]);
-        setAccessStatus("missing");
-      }
+        const sessions = await getOpenExamSessions();
+        if (!active || isSubmittingRef.current) return;
+        const open = sessions.find(row => row.exam_id === examId);
+        if (!open) { retry(); return; }
+        const serverLeft = Date.parse(open.deadline_at) - Date.parse(open.server_now);
+        if (!Number.isFinite(serverLeft)) return;
+        // Reconcile suspension (mobile sleep, hidden tab) without extending time.
+        deadlineRef.current = Math.min(deadlineRef.current, performance.now() + Math.max(0, serverLeft));
+        setDeadline(deadlineRef.current);
+      } catch { /* keep the last trusted deadline during a temporary outage */ }
+      finally { checking = false; }
     }
-
-    loadExamData();
-
+    function resume() {
+      void draft.flush();
+      void checkClock();
+    }
+    function visibility() {
+      if (document.hidden) void draft.flush();
+      else resume();
+    }
+    window.addEventListener("online", resume);
+    document.addEventListener("visibilitychange", visibility);
     return () => {
-      cancelled = true;
+      active = false;
+      draft.stop();
+      window.removeEventListener("online", resume);
+      document.removeEventListener("visibilitychange", visibility);
     };
-  }, [examId]);
-
-  useEffect(() => {
-    if (accessStatus === "denied") {
-      navigate("/dashboard-student/exams", {
-        replace: true,
-      });
-    }
-
-    if (accessStatus === "submitted") {
-      navigate(`/exam-result/${examId}`, { replace: true });
-    }
-  }, [accessStatus, examId, navigate]);
+  }, [attempt, session, expired, key, examId, retry]);
 
   const currentQuestion = examQuestions[currentIndex] || null;
 
@@ -183,63 +216,60 @@ export default function ExamInterface() {
     [examQuestions],
   );
 
-  const isSubmittingRef = useRef(false);
-
-  const handleSubmit = useCallback(
-    async (submittedAnswers = answersRef.current, automatic = false) => {
-      if (examQuestions.length === 0 || isSubmittingRef.current) {
-        return;
+  const handleSubmit = useCallback(async (automatic = false) => {
+    if (isSubmittingRef.current) return;
+    isSubmittingRef.current = true;
+    writer.current?.stop();
+    setShowSubmitConfirmation(false);
+    setSaveState("saving");
+    const snapshot = answersRef.current;
+    const confirmed = await confirmExamSubmission(async () => {
+      if (isBackendConfigured) {
+        return submitExamAttempt({ studentId, examId, answers: snapshot });
       }
-
-      isSubmittingRef.current = true;
-
-      const autoScore = isBackendConfigured ? {score:0,totalAutoScore:0,essayCount:0,correctAnswers:0,incorrectAnswers:0} : calculateAutoScore(submittedAnswers);
-
-      const essayTotal = examQuestions
-        .filter((question) => question.type === "essay")
-        .reduce((sum, question) => sum + (Number(question.score) || 0), 0);
-
+      const autoScore = calculateAutoScore(snapshot);
+      const essayTotal = examQuestions.filter(q => q.type === "essay")
+        .reduce((sum, q) => sum + Number(q.score), 0);
       const submission = {
-        examId,
-        answers: submittedAnswers,
-        ...autoScore,
-        submittedAt: new Date().toISOString(),
-        automatic,
+        examId, studentId, answers: snapshot, ...autoScore, essayTotal,
+        submittedAt: new Date().toISOString(), automatic,
       };
-
-      setShowSubmitConfirmation(false);
-
-      if(!isBackendConfigured){
-        sessionStorage.setItem(`exam-attempt-${examId}`,JSON.stringify(submission));
-      }
-      try {
-        const student=await getCurrentStudent();
-        if(!student)throw Error('سجل الدخول أولاً');
-        await submitExamAttempt({studentId:student.id,examId,answers:submittedAnswers,...autoScore,essayTotal,submittedAt:submission.submittedAt});
-      }catch(error){
-        console.error('Failed to save exam result:',error);
-        alert(toArabicError(error, "لم يتم حفظ الامتحان. راجع الاتصال وأعد المحاولة."));
-        isSubmittingRef.current=false;
-        return;
-      }
-      navigate(`/exam-result/${examId}`);
-    },
-    [calculateAutoScore, examId, examQuestions, navigate],
-  );
-
-  const handleAutoSubmit = useCallback(() => {
-    handleSubmit(answersRef.current, true);
-  }, [handleSubmit]);
-
-  const handleAnswerChange = (answer) => {
-    if (!currentQuestion) {
+      sessionStorage.setItem(`exam-attempt-${examId}`, JSON.stringify(submission));
+      return submitExamAttempt(submission);
+    }, () => hasSubmittedExam(studentId, examId));
+    if (confirmed && key) removeDraft(key);
+    if (!mounted.current) return;
+    if (!confirmed) {
+      setSaveState("unknown");
+      notifyError("تعذّر تأكيد التسليم. سنراجع حالة المحاولة عند عودة الاتصال.");
       return;
     }
+    navigate(`/exam-result/${examId}`, {
+      replace: true,
+      state: { confirmedExamId: examId, studentId, automatic: automatic && isBackendConfigured },
+    });
+  }, [calculateAutoScore, examId, examQuestions, navigate, studentId, key]);
 
-    setAnswers((prev) => ({
-      ...prev,
-      [currentQuestion.id]: answer,
-    }));
+  const handleAutoSubmit = useCallback(() => {
+    void handleSubmit(true);
+  }, [handleSubmit]);
+
+  useEffect(() => {
+    if (expired) void handleSubmit(true);
+  }, [expired, handleSubmit]);
+
+  useEffect(() => {
+    if (saveState !== "unknown") return;
+    window.addEventListener("online", retry);
+    return () => window.removeEventListener("online", retry);
+  }, [saveState, retry]);
+
+  const handleAnswerChange = (answer) => {
+    if (!currentQuestion || isSubmittingRef.current || performance.now() >= deadlineRef.current) return;
+    const next = { ...answersRef.current, [currentQuestion.id]: answer };
+    answersRef.current = next;
+    setAnswers(next);
+    writer.current?.edit(next);
   };
 
   const handleNext = () => {
@@ -260,47 +290,31 @@ export default function ExamInterface() {
     }
   };
 
-  // Loading
-
-  if (
-    exam === undefined ||
-    accessStatus === "loading" ||
-    accessStatus === "submitted"
-  ) {
-    return null;
-  }
-
-  // Empty
-
-  if (accessStatus === "missing" || !exam || examQuestions.length === 0) {
+  if (saveState === "unknown" || sync === "conflict" || sync === "closed") {
+    const message = saveState === "unknown"
+      ? "لم نتأكد من وصول التسليم. تحقّق من حالة المحاولة قبل إعادة الإرسال. بعد انتهاء الوقت يعتمد الخادم آخر إجابات وصلته في الموعد."
+      : sync === "closed"
+        ? "انتهت المحاولة أو سُلّمت بالفعل. راجع الحالة لاعتماد آخر إجابات وصلت في الموعد."
+        : "تغيّرت نسخة الإجابات المحفوظة. راجع المحاولة قبل المتابعة حتى لا تستبدل إجابات أحدث.";
     return (
-      <div className="min-h-screen bg-midnight">
-        <div className="flex min-h-[70vh] items-center justify-center px-5 py-16 sm:px-8">
-          <div className="w-full max-w-4xl rounded-2xl border border-white/10 bg-[#0c1a2b] p-8 text-center shadow-[0_18px_50px_rgba(0,0,0,0.16)]">
-            <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl border border-gold/20 bg-gold/10 text-xl text-gold">
-              <FontAwesomeIcon icon={faExclamationTriangle} />
-            </div>
-
-            <h1 className="mt-5 text-2xl font-black text-white">
-              الاختبار غير متاح
-            </h1>
-
-            <p className="mt-3 text-sm leading-7 text-white/45">
-              لم نتمكن من العثور على الاختبار أو أسئلته حاليًا.
-            </p>
-
-            <Link
-              to="/dashboard-student/exams"
-              className="mt-6 inline-flex items-center justify-center gap-2 rounded-xl bg-gold px-6 py-3 text-sm font-extrabold text-midnight transition-all duration-300 hover:bg-gold-light"
-            >
-              العودة إلى الاختبارات
-              <FontAwesomeIcon icon={faArrowLeft} />
-            </Link>
-          </div>
-        </div>
+      <div role="alert" className="mx-auto mt-20 max-w-xl rounded-xl bg-[#0c1a2b] p-6 text-center text-white">
+        <p>{message}</p>
+        <button type="button" onClick={retry} className="mt-4 rounded-xl bg-gold px-5 py-3 font-bold text-midnight">
+          التحقق من حالة المحاولة
+        </button>
       </div>
     );
   }
+  if (expired || saveState === "saving") {
+    return <PageLoadState loading label={expired ? "انتهى الوقت. جارٍ تسليم آخر إجابات وصلت للخادم في الموعد..." : "جارٍ تأكيد تسليم الاختبار..."} />;
+  }
+
+  const syncMessage = {
+    pending: "جارٍ حفظ التعديلات…",
+    saved: "تم حفظ الإجابات على الخادم",
+    offline: "تعذّرت المزامنة. إجاباتك محفوظة في هذا التبويب. أعد الاتصال قبل انتهاء الوقت.",
+    memory: "تعذّر حفظ نسخة في المتصفح. أبقِ الصفحة مفتوحة وتحقّق من الاتصال قبل انتهاء الوقت.",
+  }[sync];
 
   return (
     <div className="min-h-screen bg-midnight text-white">
@@ -338,7 +352,7 @@ export default function ExamInterface() {
               </div>
 
               <ExamTimer
-                durationMinutes={exam.durationMinutes}
+                deadline={deadline}
                 onTimeUp={handleAutoSubmit}
               />
             </div>
@@ -351,6 +365,10 @@ export default function ExamInterface() {
       {/* Exam Body Start */}
 
       <div className="mx-auto w-full max-w-7xl px-5 py-8 sm:px-8 lg:px-10 lg:py-10">
+        {attempt.conflict && (
+          <p role="status" className="mb-4 text-sm text-gold">عند اختلاف الإجابات بين تبويبين، استعدنا النسخة الأحدث من الخادم. راجع إجاباتك قبل التسليم.</p>
+        )}
+        {syncMessage && <p role="status" className="mb-4 text-sm text-gold">{syncMessage}</p>}
         <div className="grid grid-cols-1 gap-6 xl:grid-cols-[1fr_280px]">
           <div className="min-w-0">
             {/* Progress */}
@@ -441,7 +459,7 @@ export default function ExamInterface() {
             <div className="mt-6 flex flex-col gap-3 sm:flex-row-reverse">
               <button
                 type="button"
-                onClick={() => handleSubmit(answersRef.current, false)}
+                onClick={() => { void handleSubmit(); }}
                 className="cursor-pointer flex flex-1 items-center justify-center gap-2 rounded-xl bg-gold px-5 py-3 text-sm font-extrabold text-midnight transition-all duration-300 hover:bg-gold-light"
               >
                 تأكيد التسليم
@@ -461,4 +479,34 @@ export default function ExamInterface() {
       )}
     </div>
   );
+}
+
+function UnavailableExam() {
+    return (
+      <div className="min-h-screen bg-midnight">
+        <div className="flex min-h-[70vh] items-center justify-center px-5 py-16 sm:px-8">
+          <div className="w-full max-w-4xl rounded-2xl border border-white/10 bg-[#0c1a2b] p-8 text-center shadow-[0_18px_50px_rgba(0,0,0,0.16)]">
+            <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl border border-gold/20 bg-gold/10 text-xl text-gold">
+              <FontAwesomeIcon icon={faExclamationTriangle} />
+            </div>
+
+            <h1 className="mt-5 text-2xl font-black text-white">
+              الاختبار غير متاح
+            </h1>
+
+            <p className="mt-3 text-sm leading-7 text-white/45">
+              لم نتمكن من العثور على الاختبار أو أسئلته حاليًا.
+            </p>
+
+            <Link
+              to="/dashboard-student/exams"
+              className="mt-6 inline-flex items-center justify-center gap-2 rounded-xl bg-gold px-6 py-3 text-sm font-extrabold text-midnight transition-all duration-300 hover:bg-gold-light"
+            >
+              العودة إلى الاختبارات
+              <FontAwesomeIcon icon={faArrowLeft} />
+            </Link>
+          </div>
+        </div>
+      </div>
+    );
 }

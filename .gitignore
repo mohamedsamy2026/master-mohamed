@@ -48,3 +48,5 @@ dist/
 !.env.example
 !.env.admin.example
 !.env.secrets.example
+.vercel
+.env*

@@ -14,7 +14,12 @@ import {
   faUsers,
 } from "@fortawesome/free-solid-svg-icons";
 
-import { getMasterDashboardSummary } from "../../services/masterDashboardService";
+import {
+  getCachedMasterDashboardSummary,
+  getMasterDashboardSummary,
+  invalidateMasterDashboardSummary,
+} from "../../services/masterDashboardService";
+import { useAuth } from "../../context/authContextValue";
 
 function formatDate(value) {
   if (!value) return "غير محدد";
@@ -33,37 +38,64 @@ function formatDate(value) {
 }
 
 export default function MasterHome() {
-  const [summary, setSummary] = useState(null);
-  const [error, setError] = useState("");
+  const { profile } = useAuth();
+  const adminId = profile?.id;
+  const [result, setResult] = useState(() => ({
+    adminId,
+    summary: getCachedMasterDashboardSummary(adminId),
+    error: "",
+  }));
+  const [refreshCount, setRefreshCount] = useState(0);
+  const [isRefreshing, setIsRefreshing] = useState(false);
+  // A previous admin's result is never rendered after switching accounts.
+  const active = result.adminId === adminId ? result : {
+    summary: getCachedMasterDashboardSummary(adminId), error: "",
+  };
+  const { summary, error } = active;
+
+  function refreshDashboard() {
+    invalidateMasterDashboardSummary();
+    setIsRefreshing(true);
+    setRefreshCount((count) => count + 1);
+  }
 
   useEffect(() => {
     let isCancelled = false;
 
     async function loadSummary() {
       try {
-        const data = await getMasterDashboardSummary();
-
+        const data = await getMasterDashboardSummary(adminId);
         if (!isCancelled) {
-          setSummary(data);
+          setResult({ adminId, summary: data, error: "" });
         }
       } catch {
         if (!isCancelled) {
-          setError("تعذر تحميل بيانات لوحة التحكم.");
+          setResult((previous) => ({
+            adminId,
+            summary: previous.adminId === adminId ? previous.summary : null,
+            error: "تعذر تحديث بيانات لوحة التحكم.",
+          }));
         }
+      } finally {
+        if (!isCancelled) setIsRefreshing(false);
       }
     }
 
-    loadSummary();
+    if (adminId) void loadSummary();
 
     return () => {
       isCancelled = true;
     };
-  }, []);
+  }, [adminId, refreshCount]);
 
-  if (error) {
+  if (error && !summary) {
     return (
-      <div className="bg-midnight px-5 py-10">
+      <div className="bg-midnight px-5 py-10 text-center">
         <EmptyHomeState text={error} />
+        <button type="button" onClick={refreshDashboard} disabled={isRefreshing}
+          className="mt-5 rounded-xl bg-gold px-5 py-2 text-sm font-extrabold text-midnight disabled:opacity-50">
+          {isRefreshing ? "جاري إعادة المحاولة..." : "إعادة المحاولة"}
+        </button>
       </div>
     );
   }
@@ -102,6 +134,13 @@ export default function MasterHome() {
   return (
     <div className="bg-midnight">
       <div className="mx-auto max-w-[1600px] px-5 py-10 sm:px-8 lg:px-10 lg:py-12">
+        <div className="mb-5 flex flex-wrap items-center justify-end gap-3">
+          {error && <p role="alert" className="text-sm font-bold text-danger">{error} البيانات المعروضة آخر نسخة محفوظة.</p>}
+          <button type="button" onClick={refreshDashboard} disabled={isRefreshing}
+            className="rounded-xl border border-white/15 px-4 py-2 text-sm font-bold text-white/80 transition hover:border-gold/50 hover:text-gold disabled:opacity-50">
+            {isRefreshing ? "جاري تحديث الإحصائيات..." : "تحديث الإحصائيات"}
+          </button>
+        </div>
         {/* Stats */}
         <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
           {statCards.map((card) => (

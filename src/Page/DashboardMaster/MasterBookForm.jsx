@@ -13,6 +13,7 @@ import {
   primaryButtonClass,
 } from "../../Components/DashboardMaster/Shared/masterStyles";
 import useAsyncData from "../../hooks/useAsyncData";
+import useCatalogImage from "../../hooks/useCatalogImage";
 import { getMasterBookForm, saveMasterBook } from "../../services/masterBooksService";
 
 export default function MasterBookForm() {
@@ -25,6 +26,7 @@ export default function MasterBookForm() {
   const [saveError, setSaveError] = useState("");
   const [isSaving, setIsSaving] = useState(false);
   const [isUploading, setIsUploading] = useState(false);
+  const image = useCatalogImage("books");
 
   const form = draft ?? data?.form;
   const update = (name, value) => setDraft({ ...form, [name]: value });
@@ -36,7 +38,8 @@ export default function MasterBookForm() {
     setSaveError("");
 
     try {
-      await saveMasterBook(bookId ?? null, form);
+      const payload = await image.prepare(form);
+      await saveMasterBook(bookId ?? null, payload);
       navigate("/dashboard-master/books");
     } catch (submitError) {
       setSaveError(toArabicError(submitError));
@@ -98,11 +101,11 @@ export default function MasterBookForm() {
             />
             <MasterImageField
               label="غلاف الكتاب"
-              folder="books"
+              disabled={isSaving}
               onUploadingChange={setIsUploading}
               value={form.image}
-              onChange={(image,imagePublicId) => setDraft({...form,image,imagePublicId:imagePublicId??form.imagePublicId})}
-              hint="الصورة تُضغط وتُرفع تلقائيًا إلى Cloudinary عند اختيارها في وضع الربط."
+              onChange={image.choose}
+              hint="تظهر المعاينة فورًا. تُرفع الصورة عند حفظ النموذج."
             />
             <MasterField
               label="التوفر للشراء"

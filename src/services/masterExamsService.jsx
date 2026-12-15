@@ -20,10 +20,11 @@ import {
 } from "./questionService";
 import { getResults } from "./resultService";
 import { getAllCourses, getAnyCourseById } from "./courseService";
-import { getAllUnitsByCourseId } from "./lessonService";
+import { getUnitLabels } from "./lessonService";
 import { getGrades } from "./gradeService";
 import { getGradeLabel } from "../utils/gradeUtils";
 import { toDateTimeLocal } from "../utils/formatters";
+import { buildExamDateTime, parseExamDateTime } from "../utils/examDateTime";
 import { matchesSearch, paginate } from "../utils/paginate";
 import {
   EXAM_TIME_STATUS_LABELS,
@@ -164,17 +165,16 @@ export async function getMasterExamsPage({
 // ---------------------------------------------------------------------------
 
 export async function getMasterExamForm(examId = null, presetCourseId = "") {
-  const courses = await getAllCourses();
-  const courseOptions = await Promise.all(
-    courses.map(async (course) => ({
-      id: course.id,
-      label: course.title,
-      units: (await getAllUnitsByCourseId(course.id)).map((unit) => ({
-        id: unit.id,
-        label: unit.title,
-      })),
-    })),
-  );
+  const [courses, units] = await Promise.all([getAllCourses(), getUnitLabels()]);
+  const grouped = new Map();
+  for (const unit of units) {
+    const id = String(unit.courseId);
+    if (!grouped.has(id)) grouped.set(id,[]);
+    grouped.get(id).push({id:unit.id,label:unit.title});
+  }
+  const courseOptions = courses.map(course=>({
+    id:course.id,label:course.title,units:grouped.get(String(course.id)) ?? [],
+  }));
 
   if (!examId) {
     return {
@@ -186,7 +186,7 @@ export async function getMasterExamForm(examId = null, presetCourseId = "") {
         durationMinutes: "30",
         startsAt: "",
         endsAt: "",
-        published: false,
+        published: true,
       },
     };
   }
@@ -221,11 +221,15 @@ export async function saveMasterExam(examId, form) {
     throw new Error("مدة الامتحان لازم تكون عدد دقائق صحيح.");
   }
 
+  const validStart = buildExamDateTime(parseExamDateTime(form.startsAt)) === form.startsAt;
+  const validEnd = buildExamDateTime(parseExamDateTime(form.endsAt)) === form.endsAt;
+  if (!validStart || !validEnd) {
+    throw new Error("حدد يوم وشهر وسنة صحيحة (٤ أرقام) وساعة البداية والنهاية.");
+  }
   const start = new Date(form.startsAt);
   const end = new Date(form.endsAt);
-
   if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) {
-    throw new Error("حدد وقت بداية ونهاية الامتحان.");
+    throw new Error("حدد وقت بداية ونهاية الامتحان بشكل صحيح.");
   }
 
   if (end <= start) throw new Error("وقت النهاية لازم يكون بعد وقت البداية.");
@@ -234,7 +238,7 @@ export async function saveMasterExam(examId, form) {
   let sectionTitle = GENERAL_REVIEW_TITLE;
 
   if (form.unitId) {
-    const unit = (await getAllUnitsByCourseId(course.id)).find(
+    const unit = (await getUnitLabels(course.id)).find(
       (item) => String(item.id) === String(form.unitId),
     );
 
@@ -476,7 +480,7 @@ export async function moveMasterQuestion(questionId, direction) {
 }
 
 export async function deleteMasterQuestion(examId, questionId) {
-  await deleteQuestion(questionId);
+  await deleteQuestion(questionId, examId);
   await syncTotalQuestions(examId);
 
   return { ok: true };

@@ -13,6 +13,7 @@ import MasterPageHeader from "../../Components/DashboardMaster/Shared/MasterPage
 import MasterPagination from "../../Components/DashboardMaster/Shared/MasterPagination";
 import MasterSearchFilters from "../../Components/DashboardMaster/Shared/MasterSearchFilters";
 import MasterStatCard from "../../Components/DashboardMaster/Shared/MasterStatCard";
+import MasterStudentPicker from "../../Components/DashboardMaster/Shared/MasterStudentPicker";
 import {
   dangerButtonClass,
   ghostButtonClass,
@@ -20,11 +21,13 @@ import {
   softButtonClass,
 } from "../../Components/DashboardMaster/Shared/masterStyles";
 import useAsyncData from "../../hooks/useAsyncData";
+import useDebouncedValue from "../../hooks/useDebouncedValue";
 import { formatDate } from "../../utils/formatters";
 import {
   getMasterLessonAccessOptions,
   getMasterLessonAccessPage,
   getMasterLessonAccessSummary,
+  getGrantableLessons,
   grantMasterLessonAccess,
   revokeMasterLessonAccess,
 } from "../../services/masterLessonAccessService";
@@ -34,6 +37,7 @@ const EMPTY_GRANT = { studentId: "", courseId: "", lessonIds: [], error: "" };
 
 export default function MasterLessonAccess() {
   const [search, setSearch] = useState("");
+  const debouncedSearch = useDebouncedValue(search);
   const [courseId, setCourseId] = useState("all");
   const [grade, setGrade] = useState("all");
   const [page, setPage] = useState(1);
@@ -46,10 +50,14 @@ export default function MasterLessonAccess() {
 
   const summaryState = useAsyncData(() => getMasterLessonAccessSummary(), [refreshKey]);
   const { data, loading, error } = useAsyncData(
-    () => getMasterLessonAccessPage({ search, courseId, grade, page, pageSize: PAGE_SIZE }),
-    [search, courseId, grade, page, refreshKey],
+    () => getMasterLessonAccessPage({ search: debouncedSearch, courseId, grade, page, pageSize: PAGE_SIZE }),
+    [debouncedSearch, courseId, grade, page, refreshKey],
   );
   const optionsState = useAsyncData(() => getMasterLessonAccessOptions(), []);
+  const grantCourse = grantModal?.courseId || "";
+  const lessonOptions = useAsyncData(async () => ({
+    courseId: grantCourse, rows: await getGrantableLessons(grantCourse),
+  }), [grantCourse]);
 
   const summary = summaryState.data;
   const options = optionsState.data;
@@ -62,9 +70,7 @@ export default function MasterLessonAccess() {
     ...items.map((item) => ({ value: item.id, label: item.label })),
   ];
 
-  const selectedCourse = options?.courses.find(
-    (course) => String(course.id) === String(grantModal?.courseId),
-  );
+  const lessons = lessonOptions.data?.courseId === grantCourse ? lessonOptions.data.rows : [];
 
   const toggleLesson = (lessonId) => {
     const chosen = grantModal.lessonIds.includes(lessonId)
@@ -131,7 +137,7 @@ export default function MasterLessonAccess() {
 
         <MasterNotice onClose={() => setNotice("")}>{notice}</MasterNotice>
         <MasterNotice type="error" onClose={() => setActionError("")}>
-          {actionError || error}
+          {actionError || error || summaryState.error || optionsState.error}
         </MasterNotice>
 
         <div className="mb-6 flex flex-col gap-3 xl:flex-row xl:items-center xl:justify-between">
@@ -146,14 +152,14 @@ export default function MasterLessonAccess() {
                   label: "الكورس",
                   value: courseId,
                   onChange: changeFilter(setCourseId),
-                  options: toOptions("الكل", data?.filterOptions.courses),
+                  options: toOptions("الكل", options?.courses),
                 },
                 {
                   id: "grade",
                   label: "الصف",
                   value: grade,
                   onChange: changeFilter(setGrade),
-                  options: toOptions("الكل", data?.filterOptions.grades),
+                  options: toOptions("الكل", options?.grades),
                 },
               ]}
             />
@@ -170,6 +176,8 @@ export default function MasterLessonAccess() {
 
         {loading ? (
           <MasterEmptyState title="جاري تحميل الصلاحيات..." />
+        ) : error && !data ? (
+          <MasterEmptyState title="تعذر تحميل البيانات" description={error} />
         ) : data?.rows.length ? (
           <div className="overflow-hidden rounded-2xl border border-white/10 bg-[#0c1a2b]">
             <ul className="divide-y divide-white/10">
@@ -226,25 +234,15 @@ export default function MasterLessonAccess() {
         description="لو الطالب عنده صلاحية لدرس، بيتم تخطيه تلقائيًا."
         onClose={() => setGrantModal(null)}
       >
+        {grantModal && !options && <MasterNotice type={optionsState.error ? "error" : "info"}>{optionsState.error || "جاري تحميل خيارات المنح..."}</MasterNotice>}
         {grantModal && options && (
           <form onSubmit={submitGrant} className="space-y-4">
             <MasterNotice type="error">{grantModal.error}</MasterNotice>
-            <MasterField
-              label="الطالب"
-              name="studentId"
-              as="select"
+            <MasterStudentPicker
               value={grantModal.studentId}
-              onChange={(name, value) =>
+              onChange={(value) =>
                 setGrantModal({ ...grantModal, studentId: value, error: "" })
               }
-              options={[
-                { value: "", label: "اختر الطالب" },
-                ...options.students.map((student) => ({
-                  value: student.id,
-                  label: `${student.label} - ${student.gradeLabel}`,
-                })),
-              ]}
-              required
             />
             <MasterField
               label="الكورس"
@@ -261,13 +259,17 @@ export default function MasterLessonAccess() {
               required
             />
 
-            {selectedCourse && (
+            {grantCourse && (
               <fieldset className="max-h-64 space-y-2 overflow-y-auto rounded-xl border border-white/10 bg-[#091625] p-3">
                 <legend className="px-1 text-xs font-extrabold text-white/60">اختر الدروس</legend>
-                {selectedCourse.lessons.length === 0 ? (
+                {lessonOptions.error ? (
+                  <MasterNotice type="error">{lessonOptions.error}</MasterNotice>
+                ) : lessonOptions.isFetching || lessonOptions.data?.courseId !== grantCourse ? (
+                  <p className="p-2 text-sm text-white/60">جاري تحميل الدروس...</p>
+                ) : lessons.length === 0 ? (
                   <p className="p-2 text-sm font-bold text-white/40">لا توجد دروس في هذا الكورس.</p>
                 ) : (
-                  selectedCourse.lessons.map((lesson) => (
+                  lessons.map((lesson) => (
                     <label
                       key={lesson.id}
                       className="flex cursor-pointer items-center gap-3 rounded-lg px-2 py-2 hover:bg-white/[0.04]"

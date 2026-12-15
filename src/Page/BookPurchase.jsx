@@ -1,3 +1,4 @@
+import { normalizePaymentSenderPhone, isPaymentSenderPhone } from "../utils/paymentSenderPhone";
 import { toArabicError } from "../utils/arabicErrors";
 import { useEffect, useState } from "react";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
@@ -14,8 +15,14 @@ import {
 import { Link, useNavigate, useParams } from "react-router-dom";
 
 import Navbar from "../Components/Navbar";
+import PaymentStatus from "../Components/PaymentStatus";
+import PageLoadState from "../Components/Shared/PageLoadState";
 import Footer from "../Components/Footer";
+import { useAuth } from "../context/authContextValue";
+import usePaymentSubmission from "../hooks/usePaymentSubmission";
+import { bookCheckoutStatus, canReceivePayment } from "../utils/paymentRequests";
 import { getBookById } from "../services/bookService";
+import { hasBookPurchase } from "../services/bookPurchasesService";
 import { getCurrentStudent } from "../services/studentService";
 import {
   getPendingBookPurchaseRequest,
@@ -33,26 +40,36 @@ function formatPrice(price) {
 
 export default function BookPurchase() {
   const { bookId } = useParams();
+  const { session, loading } = useAuth();
+  return <BookCheckout key={`${session?.user?.id}:${bookId}`} bookId={bookId} authLoading={loading} />;
+}
+
+function BookCheckout({ bookId, authLoading }) {
   const navigate = useNavigate();
 
   const [book, setBook] = useState(undefined);
   const [student, setStudent] = useState(null);
   const [paymentMethod, setPaymentMethod] = useState(null);
   const [existingRequest, setExistingRequest] = useState(null);
-  const [submittedRequest, setSubmittedRequest] = useState(null);
+  const [owned, setOwned] = useState(false);
   const [transactionId, setTransactionId] = useState("");
+  const [senderPhone, setSenderPhone] = useState("");
   const [error, setError] = useState("");
   const [isLoading, setIsLoading] = useState(true);
-  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [loadError, setLoadError] = useState("");
+  const [retryKey, setRetryKey] = useState(0);
+  const { result, showStatus, isSubmitting, submit, verify } = usePaymentSubmission({ studentId: student?.id, bookId });
   const [isAccountCopied, setIsAccountCopied] = useState(false);
   const [isReferenceCopied, setIsReferenceCopied] = useState(false);
 
   useEffect(() => {
+    if (authLoading) return;
     let cancelled = false;
 
     async function loadPurchaseData() {
       try {
         setIsLoading(true);
+        setLoadError("");
 
         const [currentBook, currentStudent, paymentMethods] = await Promise.all(
           [getBookById(bookId), getCurrentStudent(), getActivePaymentMethods()],
@@ -60,35 +77,31 @@ export default function BookPurchase() {
 
         if (cancelled) return;
 
-        const vodafoneCash =
-          paymentMethods.find((method) => method.id === "vodafone-cash") ??
-          paymentMethods[0] ??
-          null;
+        const usableMethods = paymentMethods.filter(canReceivePayment);
+        const vodafoneCash = usableMethods.find((method) => method.id === "vodafone-cash") ??
+          usableMethods[0] ?? null;
 
         setBook(currentBook);
         setStudent(currentStudent);
         setPaymentMethod(vodafoneCash);
 
-        if (!currentBook || !currentStudent || !vodafoneCash) {
+        if (!currentBook || !currentStudent) {
           setExistingRequest(null);
           return;
         }
 
-        const pendingRequest = await getPendingBookPurchaseRequest(
-          currentStudent.id,
-          currentBook.id,
-        );
+        const [pendingRequest, alreadyOwned] = await Promise.all([
+          getPendingBookPurchaseRequest(currentStudent.id, currentBook.id),
+          hasBookPurchase(currentStudent.id, currentBook.id),
+        ]);
 
         if (cancelled) return;
 
         setExistingRequest(pendingRequest);
-      } catch {
+        setOwned(alreadyOwned);
+      } catch (loadFailure) {
         if (cancelled) return;
-
-        setBook(null);
-        setStudent(null);
-        setPaymentMethod(null);
-        setExistingRequest(null);
+        setLoadError(toArabicError(loadFailure, "تعذّر التحقق من بيانات الكتاب والدفع. حاول مرة أخرى."));
       } finally {
         if (!cancelled) {
           setIsLoading(false);
@@ -101,10 +114,11 @@ export default function BookPurchase() {
     return () => {
       cancelled = true;
     };
-  }, [bookId]);
+  }, [bookId, authLoading, retryKey]);
 
-  const requestToDisplay = submittedRequest || existingRequest;
+  const requestToDisplay = result?.receipt || existingRequest;
   const isSubmitted = Boolean(requestToDisplay);
+  const checkout = bookCheckoutStatus({ book, owned, pending: requestToDisplay, paymentMethod });
 
   const handleCopyAccount = async () => {
     if (!paymentMethod?.accountNumber) return;
@@ -133,39 +147,67 @@ export default function BookPurchase() {
   const handleSubmit = async (event) => {
     event.preventDefault();
 
-    if (!student || !book || !paymentMethod) return;
+    if (!student || checkout !== "ready" || isSubmitting) return;
 
     const normalizedTransactionId = transactionId.trim();
+    const normalizedSenderPhone = normalizePaymentSenderPhone(senderPhone);
 
     if (!normalizedTransactionId) {
       setError("من فضلك اكتب رقم عملية التحويل.");
       return;
     }
 
+    if (!isPaymentSenderPhone(normalizedSenderPhone)) {
+      setError("أدخل رقم موبايل مصري صحيح مكون من 11 رقمًا.");
+      return;
+    }
+
     try {
       setError("");
-      setIsSubmitting(true);
-
-      const request = await createBookPurchaseRequest({
+      const request = await submit(() => createBookPurchaseRequest({
         studentId: student.id,
         bookId: book.id,
         amount: book.price,
         transactionId: normalizedTransactionId,
+        senderPhone: normalizedSenderPhone,
         paymentMethodId: paymentMethod.id,
-      });
+      }), normalizedTransactionId);
 
-      setSubmittedRequest(request);
-      setExistingRequest(request);
-      setTransactionId("");
+      if (request) {
+        setTransactionId("");
+        setSenderPhone("");
+      }
     } catch (requestError) {
-      setError(toArabicError(requestError, "تعذّر إرسال الطلب. حاول مرة أخرى."));
-    } finally {
-      setIsSubmitting(false);
+      setError(toArabicError(requestError, "لم يُقبل الطلب. راجع بيانات التحويل ولا تحوّل المبلغ مرة أخرى."));
+      setRetryKey((current) => current + 1);
     }
   };
 
+  if (loadError) {
+    return (
+      <div className="min-h-screen bg-midnight text-white">
+        <Navbar />
+        <main className="min-h-[70vh] pt-28">
+          <PageLoadState error={loadError} onRetry={() => setRetryKey((current) => current + 1)} />
+        </main>
+        <Footer />
+      </div>
+    );
+  }
+
   if (isLoading || book === undefined) {
-    return null;
+    return (
+      <div className="min-h-screen bg-midnight text-white">
+        <Navbar />
+        <main
+          dir="rtl"
+          className="min-h-[70vh] bg-midnight pb-16 pt-24 lg:pt-28"
+        >
+          <PageLoadState loading label="جاري تحميل بيانات شراء الكتاب..." className="pt-8" />
+        </main>
+        <Footer />
+      </div>
+    );
   }
 
   if (!book) {
@@ -234,6 +276,30 @@ export default function BookPurchase() {
     );
   }
 
+  if (showStatus || (!isSubmitted && checkout !== "ready")) {
+    return (
+      <div className="min-h-screen bg-midnight text-white">
+        <Navbar />
+        {showStatus ? (
+          <PaymentStatus result={result} busy={isSubmitting} onVerify={verify} onRetry={handleSubmit} />
+        ) : (
+          <main dir="rtl" className="mx-auto min-h-[70vh] max-w-xl px-5 pb-20 pt-32 text-center">
+            <h1 className="text-2xl font-extrabold">
+              {checkout === "owned" ? "هذا الكتاب ضمن مشترياتك بالفعل"
+                : checkout === "unavailable" ? "الكتاب غير متاح للشراء حاليًا"
+                : "لا توجد وسيلة دفع متاحة حاليًا"}
+            </h1>
+            <Link className="mt-6 inline-block font-bold text-gold"
+              to={checkout === "owned" ? "/dashboard-student/books" : "/books"}>
+              {checkout === "owned" ? "عرض كتبي" : "العودة للكتب"}
+            </Link>
+          </main>
+        )}
+        <Footer />
+      </div>
+    );
+  }
+
   if (isSubmitted) {
     return (
       <div className="min-h-screen bg-midnight text-white">
@@ -253,10 +319,10 @@ export default function BookPurchase() {
 
               <div className="mt-7 text-center">
                 <p className="mb-3 text-xs font-bold tracking-[0.24em] text-gold">
-                  تم إرسال الطلب
+                  {existingRequest ? "لديك طلب قيد المراجعة" : "تم إرسال الطلب"}
                 </p>
                 <h1 className="mb-4 text-3xl font-extrabold text-warm-white sm:text-4xl">
-                  طلب شراء الكتاب اتبعت بنجاح
+                  {existingRequest ? "لا تحوّل المبلغ مرة أخرى" : "تم إرسال طلب شراء الكتاب بنجاح"}
                 </h1>
                 <p className="mx-auto max-w-2xl text-sm leading-8 text-white/60 sm:text-base">
                   تم تسجيل طلبك للمراجعة اليدوية. احتفظ بالكود المرجعي لمتابعة
@@ -457,13 +523,13 @@ export default function BookPurchase() {
                     </div>
                     <div className="min-w-0 flex-1">
                       <h3 className="mb-2 text-base font-extrabold text-warm-white">
-                        اكتب رقم العملية
+                        أدخل بيانات التحويل
                       </h3>
                       <p className="mb-4 text-sm leading-7 text-white/55">
-                        ضع رقم عملية التحويل في الخانة التالية.
+                        أدخل رقم عملية التحويل ورقم الهاتف المحوّل منه.
                       </p>
 
-                      <form onSubmit={handleSubmit} className="space-y-4">
+                      <form onSubmit={handleSubmit} noValidate className="space-y-4">
                         <div>
                           <label
                             htmlFor="transactionId"
@@ -475,6 +541,8 @@ export default function BookPurchase() {
                             id="transactionId"
                             type="text"
                             inputMode="text"
+                            autoComplete="off"
+                            disabled={isSubmitting}
                             value={transactionId}
                             onChange={(event) => {
                               setTransactionId(event.target.value);
@@ -483,12 +551,17 @@ export default function BookPurchase() {
                             placeholder="اكتب رقم العملية هنا"
                             className="w-full rounded-xl border border-white/10 bg-[#071321] px-4 py-3.5 text-sm font-semibold text-white outline-none transition-all duration-300 placeholder:text-white/25 focus:border-gold/40 focus:ring-2 focus:ring-gold/10"
                           />
-                          {error ? (
-                            <p className="mt-2 text-xs font-bold text-red-400">
-                              {error}
-                            </p>
-                          ) : null}
                         </div>
+                        <div>
+                          <label htmlFor="senderPhone" className="mb-2 block text-sm font-bold text-white/75">رقم الهاتف المحوّل منه</label>
+                          <input id="senderPhone" name="senderPhone" type="tel" inputMode="numeric"
+                            dir="ltr" autoComplete="off" maxLength={11} required disabled={isSubmitting} value={senderPhone}
+                            onChange={(event) => { setSenderPhone(normalizePaymentSenderPhone(event.target.value)); if (error) setError(""); }}
+                            placeholder="01XXXXXXXXX" aria-describedby="senderPhone-help"
+                            className="w-full rounded-xl border border-white/10 bg-[#071321] px-4 py-3.5 text-sm font-semibold text-white outline-none transition-all duration-300 placeholder:text-white/25 focus:border-gold/40 focus:ring-2 focus:ring-gold/10" />
+                          <p id="senderPhone-help" className="mt-2 text-xs text-white/55">رقم المحفظة التي أرسلت منها المبلغ، حتى لو لم يكن رقمك الشخصي.</p>
+                        </div>
+                        {error && <p role="alert" className="text-xs font-bold text-red-400">{error}</p>}
 
                         <button
                           type="submit"

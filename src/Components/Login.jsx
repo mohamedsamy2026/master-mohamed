@@ -54,8 +54,6 @@ function validateLoginForm(formData) {
 
   if (!password) {
     errors.password = "يرجى إدخال كلمة المرور.";
-  } else if (password.length < 5) {
-    errors.password = "كلمة المرور يجب أن تكون 5 أحرف على الأقل.";
   }
 
   return errors;
@@ -247,7 +245,6 @@ export default function Login() {
                     onChange={handleChange}
                     placeholder="أدخل كلمة المرور"
                     autoComplete="current-password"
-                    minLength={5}
                     aria-invalid={Boolean(errors.password)}
                     aria-describedby={
                       errors.password ? "password-error" : undefined
@@ -276,6 +273,7 @@ export default function Login() {
               </button>
             </form>
 
+            <p className="mt-3 text-center text-sm"><Link className="font-bold text-gold underline" to="/reset-password">نسيت كلمة المرور؟</Link></p>
             {/* ================= Signup Navigation ================= */}
             <p className="mt-6 text-center text-sm text-white/45">
               ليس لديك حساب؟

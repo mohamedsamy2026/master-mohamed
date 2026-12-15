@@ -1,4 +1,5 @@
 import { toArabicError } from "../../utils/arabicErrors";
+import { GOVERNORATES, getGovernorateLabel } from "../../utils/governorates";
 import { useCallback, useEffect, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
@@ -137,7 +138,8 @@ export default function MasterStudentDetails() {
     setIsDeleting(true);
     setError("");
     try {
-      await deleteMasterStudent(studentId);
+      const result = await deleteMasterStudent(studentId);
+      if (!result.done) throw new Error(result.failure ? "تعذّر إكمال التنظيف. أعد المحاولة لاستكماله." : "حُفظ تقدم الحذف. أعد المحاولة لاستكماله.");
       navigate("/dashboard-master/students", { replace: true });
     } catch (deleteError) {
       setError(toArabicError(deleteError, "تعذر حذف بيانات الطالب."));
@@ -188,7 +190,7 @@ export default function MasterStudentDetails() {
   const { student } = data;
   const inputClass =
     "h-11 w-full rounded-xl border border-white/10 bg-[#091625] px-3 text-sm font-bold text-white outline-none focus:border-gold/40";
-  const valueClass = "mt-1 text-sm font-bold text-white/75";
+  const valueClass = "mt-2 text-sm font-bold text-white/75";
 
   return (
     <div dir="rtl" className="min-h-screen bg-midnight px-4 py-8 sm:px-6 lg:px-10 lg:py-10">
@@ -210,7 +212,7 @@ export default function MasterStudentDetails() {
 
         <Section title="البيانات الشخصية" icon={faUserGraduate}>
           <form onSubmit={saveStudent}>
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+            <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3">
               <Field
                 label="اسم الطالب"
                 value={draft?.name ?? ""}
@@ -224,6 +226,7 @@ export default function MasterStudentDetails() {
                 editing={false}
                 inputClass={inputClass}
                 type="email"
+                dir="ltr"
                 onChange={(value) => updateDraft("email", value)}
               />
               <Field
@@ -242,10 +245,11 @@ export default function MasterStudentDetails() {
                 onChange={(value) => updateDraft("guardianPhone", value)}
                 dir="ltr"
               />
-              <div>
-                <label className="text-xs font-bold text-white/40">الصف الدراسي</label>
+              <div className="min-w-0 text-right">
+                <label htmlFor="master-student-grade" className="block text-xs font-bold text-white/50">الصف الدراسي</label>
                 {isEditing ? (
                   <select
+                    id="master-student-grade"
                     value={draft.grade}
                     onChange={(event) => updateDraft("grade", event.target.value)}
                     className={inputClass + " mt-1"}
@@ -257,16 +261,34 @@ export default function MasterStudentDetails() {
                     ))}
                   </select>
                 ) : (
-                  <p className={valueClass}>{data.gradeLabel}</p>
+                  <p className={valueClass + " text-right"}>{data.gradeLabel}</p>
                 )}
               </div>
-              <Field
-                label="المحافظة"
-                value={draft?.governorate ?? ""}
-                editing={isEditing}
-                inputClass={inputClass}
-                onChange={(value) => updateDraft("governorate", value)}
-              />
+              <div className="min-w-0 text-right">
+                <label htmlFor="master-student-governorate" className="block text-xs font-bold text-white/50">المحافظة</label>
+                {isEditing ? (
+                  <select
+                    id="master-student-governorate"
+                    value={draft?.governorate ?? ""}
+                    onChange={(event) => updateDraft("governorate", event.target.value)}
+                    className={inputClass + " mt-2 text-right"}
+                  >
+                    <option value="" className="bg-[#0c1a2b]">اختر المحافظة</option>
+                    {draft?.governorate && !GOVERNORATES.some((item) => item.value === draft.governorate) && (
+                      <option value={draft.governorate} className="bg-[#0c1a2b]">
+                        {getGovernorateLabel(draft.governorate)}
+                      </option>
+                    )}
+                    {GOVERNORATES.map((item) => (
+                      <option key={item.value} value={item.value} className="bg-[#0c1a2b]">
+                        {item.label}
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <p className={valueClass + " text-right"}>{getGovernorateLabel(draft?.governorate)}</p>
+                )}
+              </div>
             </div>
             <div className="mt-5 flex flex-wrap gap-2">
               {isEditing ? (
@@ -453,19 +475,20 @@ export default function MasterStudentDetails() {
 
 function Field({ label, value, editing, inputClass, onChange, type = "text", dir }) {
   return (
-    <div>
-      <label className="text-xs font-bold text-white/40">{label}</label>
+    <div className="min-w-0 text-right">
+      <span className="block text-xs font-bold text-white/50">{label}</span>
       {editing ? (
         <input
+          aria-label={label}
           type={type}
           value={value}
           dir={dir}
           onChange={(event) => onChange(event.target.value)}
-          className={inputClass + " mt-1"}
+          className={inputClass + " mt-2 text-right"}
         />
       ) : (
-        <p dir={dir} className="mt-1 break-words text-sm font-bold text-white/75">
-          {value || "غير محدد"}
+        <p className="mt-2 break-words text-right text-sm font-bold text-white/75 [overflow-wrap:anywhere]">
+          {value ? (dir === "ltr" ? <bdi dir="ltr">{value}</bdi> : value) : "غير محدد"}
         </p>
       )}
     </div>

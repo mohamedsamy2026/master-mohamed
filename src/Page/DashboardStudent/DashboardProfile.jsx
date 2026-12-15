@@ -1,3 +1,4 @@
+import { getNewPasswordError } from '../../utils/passwordPolicy';
 import { getGradeLabel } from "../../utils/gradeUtils";
 import { GOVERNORATES, getGovernorateLabel } from "../../utils/governorates";
 import { toArabicError } from "../../utils/arabicErrors";
@@ -7,7 +8,10 @@ import DashboardEmptyState from "../../Components/DashboardStudent/EmptyState";
 
 // SERVICES
 
-import { getCurrentStudent, updateStudent } from "../../services/studentService";
+import { updateStudent } from "../../services/studentService";
+import { studentFromProfile } from "../../utils/studentProfile";
+import PageLoadState from "../../Components/Shared/PageLoadState";
+import { useAuth } from "../../context/authContextValue";
 
 // ICONS
 
@@ -24,12 +28,30 @@ import {
 
 // HOOKS
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
+import { useNavigate } from "react-router-dom";
+import { changePassword } from "../../services/authService";
 
 export default function DashboardProfile() {
-  const [currentStudent, setCurrentStudent] = useState(null);
+  const { profile, refreshProfile } = useAuth();
+  if (!profile) return <PageLoadState error="تعذر قراءة بيانات الحساب. حاول تحديث الصفحة." onRetry={refreshProfile} className="pt-32" />;
+  // Changing accounts remounts the form, so a previous student's fields cannot leak.
+  return <DashboardProfileContent key={profile.id} profile={profile} refreshProfile={refreshProfile} />;
+}
+
+function DashboardProfileContent({ profile, refreshProfile }) {
+  const navigate = useNavigate();
+  const [passwords, setPasswords] = useState({ current: "", next: "", confirm: "" });
+  const [passwordError, setPasswordError] = useState("");
+  const [passwordBusy, setPasswordBusy] = useState(false);
+  const currentStudent = studentFromProfile(profile);
   const [editing, setEditing] = useState(false);
-  const [form, setForm] = useState({ name: "", phone: "", guardianPhone: "", governorate: "" });
+  const [form, setForm] = useState(() => ({
+    name: currentStudent?.name || "",
+    phone: currentStudent?.phone || "",
+    guardianPhone: currentStudent?.guardianPhone || "",
+    governorate: currentStudent?.governorate || "",
+  }));
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState("");
   const [saveMessage, setSaveMessage] = useState("");
@@ -47,13 +69,13 @@ export default function DashboardProfile() {
     }
     setSaving(true);
     try {
-      const updated = await updateStudent(currentStudent.id, {
+      await updateStudent(currentStudent.id, {
         name,
         phone: form.phone.trim() || null,
         guardianPhone: form.guardianPhone.trim() || null,
         governorate: form.governorate.trim() || null,
       });
-      setCurrentStudent(updated);
+      await refreshProfile();
       setEditing(false);
       setSaveMessage("تم حفظ بياناتك بنجاح.");
     } catch (error) {
@@ -63,35 +85,19 @@ export default function DashboardProfile() {
     }
   }
 
-  useEffect(() => {
-    let cancelled = false;
-
-    async function loadStudent() {
-      try {
-        const student = await getCurrentStudent();
-
-        if (cancelled) return;
-
-        setCurrentStudent(student);
-        if (student) setForm({
-          name: student.name || "",
-          phone: student.phone || "",
-          guardianPhone: student.guardianPhone || "",
-          governorate: student.governorate || "",
-        });
-      } catch {
-        if (cancelled) return;
-
-        setCurrentStudent(null);
-      }
-    }
-
-    loadStudent();
-
-    return () => {
-      cancelled = true;
-    };
-  }, []);
+  async function savePassword(event) {
+    event.preventDefault();
+    setPasswordError("");
+    if (getNewPasswordError(passwords.next)) { setPasswordError(getNewPasswordError(passwords.next)); return; }
+    if (passwords.next !== passwords.confirm) { setPasswordError("تأكيد كلمة المرور غير مطابق."); return; }
+    setPasswordBusy(true);
+    try {
+      await changePassword(passwords.current, passwords.next);
+      navigate("/login", { replace: true });
+    } catch (error) {
+      setPasswordError(toArabicError(error, "تعذر تغيير كلمة المرور."));
+    } finally { setPasswordBusy(false); }
+  }
 
   // حالة عدم وجود بيانات
 
@@ -267,6 +273,30 @@ export default function DashboardProfile() {
             </div>
           </form>}
           <p className="mt-4 text-xs text-white/50">تغيير الصف الدراسي والبريد الإلكتروني والصلاحيات يتم من الإدارة فقط.</p>
+        </section>
+
+        <section className="mt-6 rounded-2xl border border-white/10 bg-[#0c1a2b] p-6 sm:p-8">
+          <h2 className="text-xl font-black text-white">تغيير كلمة المرور</h2>
+          <p className="mt-2 text-sm text-white/50">اكتب كلمة المرور الحالية والجديدة. بعد التغيير هتسجّل دخول من جديد.</p>
+          {passwordError && <p role="alert" className="mt-4 text-sm font-bold text-red-300">{passwordError}</p>}
+          <form onSubmit={savePassword} className="mt-5 grid gap-4 sm:grid-cols-3">
+            {[
+              ["current", "كلمة المرور الحالية", "current-password"],
+              ["next", "كلمة المرور الجديدة", "new-password"],
+              ["confirm", "تأكيد كلمة المرور", "new-password"],
+            ].map(([key, label, autoComplete]) => (
+              <label key={key} className="flex flex-col gap-2 text-sm font-bold text-white/75">
+                {label}
+                <input type="password" required autoComplete={autoComplete} value={passwords[key]}
+                  onChange={(event) => setPasswords((values) => ({ ...values, [key]: event.target.value }))}
+                  className="min-h-11 w-full rounded-xl border border-white/15 bg-[#081525] px-3 py-2 text-white outline-none focus:border-gold" />
+              </label>
+            ))}
+            <button type="submit" disabled={passwordBusy} className="min-h-11 rounded-xl bg-gold px-5 py-2 text-sm font-extrabold text-midnight disabled:opacity-60 sm:col-span-3 sm:justify-self-start">
+              {passwordBusy ? "جارٍ التغيير..." : "تغيير كلمة المرور"}
+            </button>
+          </form>
+          <p className="mt-4 text-xs leading-6 text-white/50">نسيت كلمة المرور؟ <a href="/reset-password" className="text-gold underline">استعادتها عبر البريد الإلكتروني</a>.</p>
         </section>
 
         {/* Account Note */}

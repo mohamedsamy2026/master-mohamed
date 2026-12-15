@@ -1,11 +1,12 @@
 import { isBackendConfigured, requireSupabase } from '../lib/supabaseClient';
-import imageCompression from 'browser-image-compression';
-const imageCache = new Map();
-const pendingImages = new Map();
+import { clearChatImageCache, loadChatImage, peekChatImage, rememberChatImage } from '../lib/chatImageCache';
 
-async function api(action, payload = {}) {
+const messageTimeFormatter = new Intl.DateTimeFormat('ar-EG', { hour: 'numeric', minute: '2-digit' });
+
+async function api(action, payload = {}, signal = AbortSignal.timeout(25_000)) {
   const { data, error } = await requireSupabase().functions.invoke('chat-api', {
     body: { action, ...payload },
+    signal,
   });
   if (error) {
     let detail;
@@ -21,43 +22,36 @@ function mapMessage(message) {
   if (message.createdAt) {
     const date = new Date(message.createdAt);
     if (!Number.isNaN(date.getTime())) {
-      createdAt = new Intl.DateTimeFormat('ar-EG', {
-        hour: 'numeric', minute: '2-digit',
-      }).format(date);
+      createdAt = messageTimeFormatter.format(date);
     }
   }
-  return { ...message, createdAt };
+  return { ...message, sortAt: message.createdAt, createdAt };
 }
 
-async function loadImage(id) {
-  if (imageCache.has(id)) return imageCache.get(id);
-  if (pendingImages.has(id)) return pendingImages.get(id);
-  const pending = api('image', { messageId: id })
-    .then(({ imageUrl }) => {
-      if (typeof imageUrl === 'string' && imageUrl.startsWith('data:image/')) {
-        imageCache.set(id, imageUrl);
-        if (imageCache.size > 60) imageCache.delete(imageCache.keys().next().value);
-        return imageUrl;
-      }
-      return null;
-    })
-    .catch(() => null)
-    .finally(() => pendingImages.delete(id));
-  pendingImages.set(id, pending);
-  return pending;
+// The message list is returned without awaiting all the image payloads.
+// Individual images are fetched when their message enters the viewport.
+function imageKey({ id, revision }) {
+  return revision ? `${id}:${revision}` : id;
 }
 
-export async function getMessages() {
+export function getChatImage(messageId, revision) {
+  return loadChatImage(imageKey({ id: messageId, revision }), async () => {
+    const { imageUrl } = await api('image', { messageId });
+    return imageUrl;
+  });
+}
+
+export async function getMessages(cursor, signal) {
   if (!isBackendConfigured) throw new Error('خدمة المحادثات غير مهيأة.');
-  const { messages = [] } = await api('list');
-  const images = messages.filter((item) => item.hasImage);
-  for (let i = 0; i < images.length; i += 4) {
-    await Promise.all(images.slice(i, i + 4).map((item) => loadImage(item.id)));
+  const page = await api('list', cursor == null ? {} : { cursor }, signal);
+  if (!Number.isSafeInteger(page?.cursor) || page.cursor < 0 || !Array.isArray(page.messages) || typeof page.reset !== 'boolean') {
+    throw new Error('تعذّر مزامنة المحادثة.');
   }
-  return messages.map((item) => mapMessage({
+  if (page.reset && cursor != null) clearChatImageCache();
+  return { ...page, messages: page.messages.map((item) => mapMessage({
     ...item,
-    imageUrl: item.hasImage ? imageCache.get(item.id) || null : null,
-  }));
+    imageUrl: item.hasImage ? peekChatImage(imageKey(item)) : null,
+  })) };
 }
 
 function fileToBase64(file) {
@@ -71,18 +65,17 @@ function fileToBase64(file) {
   });
 }
 
-export async function sendMessage({ senderRole, type = 'text', text = '', file }) {
+export async function prepareMessage({ type = 'text', text = '', file, id }) {
   const safeText = String(text).trim();
   if (safeText.length > 4000 || (type === 'text' && !safeText)) {
     throw new Error('اكتب رسالة لا تتجاوز 4000 حرف.');
   }
-  if (senderRole !== 'student') throw new Error('إرسال الطلاب فقط من هذه الواجهة.');
-
   if (!isBackendConfigured) throw new Error('خدمة المحادثات غير مهيأة.');
   let image;
   if (type === 'image') {
     if (!file || !file.type.startsWith('image/')) throw new Error('اختر صورة صحيحة.');
     if (file.size > 10 * 1024 * 1024) throw new Error('الصورة الأصلية كبيرة جدًا (الحد 10 ميجابايت).');
+    const { default: imageCompression } = await import('browser-image-compression');
     const optimized = await imageCompression(file, {
       maxSizeMB: 0.3,
       maxWidthOrHeight: 1200,
@@ -92,13 +85,18 @@ export async function sendMessage({ senderRole, type = 'text', text = '', file }
     if (optimized.size > 500000) throw new Error('تعذّر ضغط الصورة إلى الحجم المسموح. اختر صورة أصغر.');
     image = await fileToBase64(optimized);
   }
-  const result = await api('send', {
-    clientMessageId: crypto.randomUUID(),
+  return {
+    clientMessageId: id,
     type,
     text: safeText,
     ...(image ? { image } : {}),
-  });
-  if (result.message?.imageUrl) imageCache.set(result.message.id, result.message.imageUrl);
+  };
+}
+
+export async function sendMessage(payload) {
+  const result = await api('send', payload);
+  if (!result?.message?.id) throw new Error('تعذّر تأكيد حفظ الرسالة.');
+  if (result.message?.imageUrl) rememberChatImage(imageKey(result.message), result.message.imageUrl);
   return {
     ...mapMessage(result.message),
     telegramDelivered: result.telegramDelivered === true,
@@ -111,7 +109,7 @@ export async function sendMessage({ senderRole, type = 'text', text = '', file }
 export async function deleteAllMessages() {
   if (isBackendConfigured) {
     const result = await api('deleteAll');
-    imageCache.clear();
+    clearChatImageCache();
     return result.deletedMessages;
   }
   throw new Error('خدمة المحادثات غير مهيأة.');

@@ -70,7 +70,7 @@ for (const [name, pattern, text] of [
   ['Commands support manual selection cancellation', /command === '\/cancel'/, source],
   ['Firebase provides create-only documents', /export async function createDoc/, firebase],
   ['Telegram webhook has function-scoped JWT bypass', /\[functions\.telegram-webhook\]\s*verify_jwt = false/, config],
-  ['Student chat refreshes messages after Telegram reply', /setInterval\(refreshMessages, 10000\)/, client],
+  ['Student chat refreshes messages after Telegram reply', /scheduleRefresh\(\)[\s\S]*?setTimeout\(\(\) => void refreshMessages\(\), delay\)/, client],
   ['Webhook registration enables callback and message updates', /allowed_updates: \['message', 'callback_query'\]/, setup],
 ]) {
   assert.match(text, pattern, name);

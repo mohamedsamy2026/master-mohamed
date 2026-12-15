@@ -33,6 +33,8 @@ export default function DashboardBookCard({
       <div className="relative aspect-[3/4] overflow-hidden bg-[#071321]">
         <img
           src={book.image}
+          loading="lazy"
+          decoding="async"
           alt={`صورة ${book.title}`}
           className="h-full w-full object-cover"
         />

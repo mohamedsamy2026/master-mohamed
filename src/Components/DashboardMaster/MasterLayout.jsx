@@ -1,4 +1,6 @@
+import { Suspense } from "react";
 import { Outlet } from "react-router-dom";
+import PageLoadState from "../Shared/PageLoadState";
 import Sidebar from "./MasterSidebar";
 import Topbar from "./MasterTopbar";
 export default function MasterLayout() {
@@ -25,8 +27,10 @@ export default function MasterLayout() {
         <div className="min-w-0 flex-1">
           <Topbar/>
 
-          <main className="min-w-0">
-            <Outlet />
+          <main className="min-w-0 min-h-[60vh] bg-midnight">
+            <Suspense fallback={<PageLoadState loading label="جاري فتح القسم..." />}>
+              <Outlet />
+            </Suspense>
           </main>
         </div>
       </div>

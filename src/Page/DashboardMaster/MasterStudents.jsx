@@ -1,6 +1,7 @@
 import { toArabicError } from "../../utils/arabicErrors";
 import { useCallback, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
+import useDebouncedValue from "../../hooks/useDebouncedValue";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import { faGraduationCap, faTrashCan, faUserGraduate, faUsers } from "@fortawesome/free-solid-svg-icons";
 
@@ -12,6 +13,7 @@ import MasterSearchFilters from "../../Components/DashboardMaster/Shared/MasterS
 import MasterStatCard from "../../Components/DashboardMaster/Shared/MasterStatCard";
 import MasterStatusBadge from "../../Components/DashboardMaster/Shared/MasterStatusBadge";
 import { deleteAllMasterStudents, deleteMasterStudent, getMasterStudentsPage, getMasterStudentsSummary } from "../../services/masterStudentsService";
+import { advanceStudentCleanup, loadActiveStudentCleanup, studentCleanupRequest } from "../../services/studentCleanupService";
 
 const PAGE_SIZE = 20;
 
@@ -22,6 +24,7 @@ function StudentAvatar({ name }) {
 
 export default function MasterStudents() {
   const [search, setSearch] = useState("");
+  const debouncedSearch = useDebouncedValue(search);
   const [grade, setGrade] = useState("all");
   const [subscriptionStatus, setSubscriptionStatus] = useState("all");
   const [page, setPage] = useState(1);
@@ -33,6 +36,15 @@ export default function MasterStudents() {
   const [refreshKey, setRefreshKey] = useState(0);
   const [deleteTarget, setDeleteTarget] = useState(null);
   const [isDeleting, setIsDeleting] = useState(false);
+  const [batch, setBatch] = useState(null);
+  const [itemPage, setItemPage] = useState(null);
+
+  useEffect(() => {
+    let active = true;
+    void loadActiveStudentCleanup().then(value => { if (active && value) setBatch(value); })
+      .catch(() => { if (active) setError("تعذّر قراءة حالة عمليات الحذف السابقة."); });
+    return () => { active = false; };
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -54,7 +66,7 @@ export default function MasterStudents() {
       setIsLoading(true);
       setError("");
       try {
-        const result = await getMasterStudentsPage({ search, grade, subscriptionStatus, page, pageSize: PAGE_SIZE });
+        const result = await getMasterStudentsPage({ search: debouncedSearch, grade, subscriptionStatus, page, pageSize: PAGE_SIZE });
         if (!cancelled) {
           setPageData(result);
           setPage(result.pagination.page);
@@ -67,7 +79,7 @@ export default function MasterStudents() {
     }
     loadStudents();
     return () => { cancelled = true; };
-  }, [search, grade, subscriptionStatus, page, refreshKey]);
+  }, [debouncedSearch, grade, subscriptionStatus, page, refreshKey]);
 
   const handleSearchChange = (value) => { setSearch(value); setPage(1); };
   const handleGradeChange = (value) => { setGrade(value); setPage(1); };
@@ -84,10 +96,16 @@ export default function MasterStudents() {
     try {
       if (deleteTarget.type === "all") {
         const result = await deleteAllMasterStudents();
-        setNotice("تم حذف " + result.deletedStudents + " طالبًا وكل البيانات المرتبطة بهم نهائيًا.");
+        if (result.batch) {
+          setBatch(result.batch);
+          setItemPage(null);
+          setNotice("تم تسجيل قائمة الطلاب المستهدفة. تابع الحذف من لوحة التقدم.");
+        } else setNotice(`تم حذف ${result.deletedStudents} طالبًا.`);
       } else {
-        await deleteMasterStudent(deleteTarget.student.id);
-        setNotice("تم حذف الطالب وكل البيانات المرتبطة به نهائيًا.");
+        const result = await deleteMasterStudent(deleteTarget.student.id);
+        if (result.failure) setError("تعذّر إكمال تنظيف بيانات الطالب. أعد المحاولة لاستكمال الخطوة المتبقية.");
+        else if (!result.done) setNotice("حُفظ تقدم العملية. استخدم حذف الطالب مرة أخرى لاستكمالها.");
+        else setNotice(result.telegramWarnings ? "حُذف الحساب. تعذّر حذف بعض نسخ رسائل Telegram." : "حُذف حساب الطالب.");
       }
       setDeleteTarget(null);
       setPage(1);
@@ -100,6 +118,37 @@ export default function MasterStudents() {
     }
   };
 
+  const continueBatch = async (retry = false) => {
+    if (!batch || isDeleting) return;
+    setIsDeleting(true);
+    setError("");
+    setItemPage(null);
+    try {
+      let current = retry ? await advanceStudentCleanup("retry", batch.id) : batch;
+      setBatch(current);
+      for (let step = 0; step < 4 && current.pending > 0; step++) {
+        const previous = current;
+        current = await advanceStudentCleanup("step", current.id);
+        setBatch(current);
+        // Avoid spinning if another tab holds a lease or a provider is slow.
+        if (previous.pending === current.pending && previous.done === current.done) break;
+      }
+      setRefreshKey(value => value + 1);
+    } catch (failure) {
+      setError(toArabicError(failure, "تعذّر متابعة الحذف. يمكن استكماله من آخر خطوة محفوظة."));
+    } finally { setIsDeleting(false); }
+  };
+
+  const showItems = async (state, page = 1) => {
+    if (!batch || isDeleting) return;
+    setIsDeleting(true);
+    try {
+      const result = await studentCleanupRequest({ operation:"items", batchId:batch.id, state, page });
+      setItemPage({ ...result, state });
+    } catch (failure) { setError(toArabicError(failure, "تعذّر قراءة عناصر العملية.")); }
+    finally { setIsDeleting(false); }
+  };
+
   const gradeOptions = [{ value: "all", label: "كل الصفوف" }, ...(pageData?.gradeOptions ?? []).map((item) => ({ value: item.id, label: item.label }))];
   const rows = pageData?.rows ?? [];
   const pagination = pageData?.pagination ?? { page: 1, pageCount: 0, pageSize: PAGE_SIZE, total: 0 };
@@ -107,12 +156,31 @@ export default function MasterStudents() {
   return (
     <div dir="rtl" className="min-h-screen bg-midnight px-4 py-8 sm:px-6 lg:px-10 lg:py-10">
       <div className="mx-auto max-w-[1600px]">
-        <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
+        <div className="mb-5 flex flex-col gap-5 sm:mb-3 sm:flex-row sm:items-start sm:justify-between">
           <MasterPageHeader title="الطلاب" description="إدارة الطلاب وبياناتهم واشتراكاتهم" />
-          {summary?.totalStudents > 0 && <button type="button" onClick={() => setDeleteTarget({ type: "all" })} className="inline-flex min-h-11 items-center justify-center gap-2 self-start rounded-xl border border-danger/20 bg-danger/10 px-4 text-sm font-extrabold text-danger transition hover:bg-danger/15"><FontAwesomeIcon icon={faTrashCan} />حذف كل الطلاب</button>}
+          {summary?.totalStudents > 0 && (!batch || batch.done === batch.total) && <button type="button" disabled={isDeleting} onClick={() => setDeleteTarget({ type: "all" })} className="inline-flex min-h-11 items-center justify-center gap-2 self-start rounded-xl border border-danger/20 bg-danger/10 px-4 text-sm font-extrabold text-danger transition hover:bg-danger/15"><FontAwesomeIcon icon={faTrashCan} />حذف كل الطلاب</button>}
         </div>
 
         {error && <div role="alert" className="mb-5 rounded-xl border border-danger/20 bg-danger/10 px-4 py-3 text-sm font-bold text-danger">{error}</div>}
+        {batch && <section className="mb-5 space-y-3 rounded-xl border border-white/10 p-4 text-sm text-white">
+          <p role="status">تم حذف {batch.done} من {batch.total}، المتبقي {batch.pending}، تعذّر {batch.failed}.</p>
+          {batch.telegramWarnings > 0 && <p className="text-gold">نسخ Telegram التي تعذّر حذفها: {batch.telegramWarnings}.</p>}
+          <div className="flex flex-wrap gap-4">
+            {batch.pending > 0 && <button type="button" disabled={isDeleting} onClick={() => void continueBatch()} className="text-gold">استكمال الحذف</button>}
+            {batch.failed > 0 && <button type="button" disabled={isDeleting} onClick={() => void continueBatch(true)} className="text-gold">إعادة محاولة العناصر المتعثرة</button>}
+            {batch.done > 0 && <button type="button" disabled={isDeleting} onClick={() => void showItems("done")} className="text-gold">عرض المكتملة</button>}
+            {batch.failed > 0 && <button type="button" disabled={isDeleting} onClick={() => void showItems("failed")} className="text-gold">عرض المتعثرة</button>}
+          </div>
+          {itemPage && <div className="space-y-2">
+            <p>{itemPage.state === "done" ? "معرّفات الحسابات المحذوفة" : "معرّفات الحسابات التي تعذّر إكمال حذفها"}</p>
+            <ul className="space-y-1">{itemPage.items.map(item => <li key={item.student_id}>
+              <span dir="ltr">{item.student_id}</span>
+              {item.telegram_warnings > 0 && <span className="text-gold"> · تعذّر حذف {item.telegram_warnings} نسخة من Telegram</span>}
+            </li>)}</ul>
+            {itemPage.page > 1 && <button type="button" disabled={isDeleting} className="me-4 text-gold" onClick={() => void showItems(itemPage.state,itemPage.page-1)}>السابق</button>}
+            {itemPage.page < itemPage.pageCount && <button type="button" disabled={isDeleting} className="text-gold" onClick={() => void showItems(itemPage.state,itemPage.page+1)}>التالي</button>}
+          </div>}
+        </section>}
         {notice && <div role="status" className="mb-5 rounded-xl border border-success/20 bg-success/10 px-4 py-3 text-sm font-bold text-success">{notice}<button type="button" onClick={() => setNotice("")} className="mr-3 underline">إغلاق</button></div>}
 
         <section className="mb-8 grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
@@ -134,7 +202,9 @@ export default function MasterStudents() {
             />
           </div>
 
-          {isLoading ? <div className="p-5"><MasterEmptyState title="جاري تحميل الطلاب..." /></div> : rows.length === 0 ? (
+          {isLoading ? <div className="p-5"><MasterEmptyState title="جاري تحميل الطلاب..." /></div> : error && !pageData ? (
+            <div className="p-5"><MasterEmptyState title="تعذر تحميل الطلاب" description={error} /></div>
+          ) : rows.length === 0 ? (
             <div className="p-5"><MasterEmptyState title={search || grade !== "all" || subscriptionStatus !== "all" ? "لا توجد نتائج مطابقة" : "لا يوجد طلاب حتى الآن"} description="جرّب تعديل البحث أو الفلاتر." /></div>
           ) : (
             <>

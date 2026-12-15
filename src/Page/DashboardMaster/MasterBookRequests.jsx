@@ -25,6 +25,7 @@ import {
   primaryButtonClass,
 } from "../../Components/DashboardMaster/Shared/masterStyles";
 import useAsyncData from "../../hooks/useAsyncData";
+import useDebouncedValue from "../../hooks/useDebouncedValue";
 import { formatDate, formatDateTime, formatPrice } from "../../utils/formatters";
 import {
   approveMasterBookRequest,
@@ -51,6 +52,7 @@ const CONFIRM_TEXTS = {
 export default function MasterBookRequests() {
   const [searchParams] = useSearchParams();
   const [search, setSearch] = useState("");
+  const debouncedSearch = useDebouncedValue(search);
   const [grade, setGrade] = useState("all");
   const [bookId, setBookId] = useState("all");
   const [status, setStatus] = useState("all");
@@ -65,9 +67,9 @@ export default function MasterBookRequests() {
   useEffect(()=>{const id=searchParams.get('request');if(!id)return;getMasterBookRequestDetails(id).then(setDetails).catch(e=>setActionError(toArabicError(e)));},[searchParams]);
 
   const summaryState = useAsyncData(() => getMasterBookRequestsSummary(), [refreshKey]);
-  const { data, loading, error } = useAsyncData(
-    () => getMasterBookRequestsPage({ search, grade, bookId, status, page, pageSize: PAGE_SIZE }),
-    [search, grade, bookId, status, page, refreshKey],
+  const { data, loading, error, isFetching } = useAsyncData(
+    () => getMasterBookRequestsPage({ search: debouncedSearch, grade, bookId, status, page, pageSize: PAGE_SIZE }),
+    [debouncedSearch, grade, bookId, status, page, refreshKey],
   );
 
   const summary = summaryState.data;
@@ -222,8 +224,13 @@ export default function MasterBookRequests() {
           </button>
         </div>
 
+        {isFetching && !loading && (
+          <p role="status" className="mb-3 text-sm text-gold/80">جاري تحديث القائمة...</p>
+        )}
         {loading ? (
           <MasterEmptyState title="جاري تحميل الطلبات..." />
+        ) : error && !data ? (
+          <MasterEmptyState title="تعذر تحميل البيانات" description={error} />
         ) : data?.rows.length ? (
           <div className="overflow-hidden rounded-2xl border border-white/10 bg-[#0c1a2b]">
             <ul className="divide-y divide-white/10">
@@ -286,6 +293,7 @@ export default function MasterBookRequests() {
               ["المبلغ المحوّل", formatPrice(details.amount)],
               ["وسيلة الدفع", details.paymentMethodName],
               ["رقم عملية التحويل", details.transactionId],
+              ["رقم الهاتف المحوّل منه", details.senderPhone || "غير مسجل (طلب قديم)"],
               ["تاريخ الطلب", formatDateTime(details.createdAt)],
               ["الطالب يملك الكتاب؟", details.studentOwnsBook ? "نعم" : "لا"],
             ].map(([label, value]) => (

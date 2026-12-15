@@ -13,6 +13,7 @@ import {
   primaryButtonClass,
 } from "../../Components/DashboardMaster/Shared/masterStyles";
 import useAsyncData from "../../hooks/useAsyncData";
+import useCatalogImage from "../../hooks/useCatalogImage";
 import { getMasterCourseForm, saveMasterCourse } from "../../services/masterCoursesService";
 
 export default function MasterCourseForm() {
@@ -28,6 +29,7 @@ export default function MasterCourseForm() {
   const [saveError, setSaveError] = useState("");
   const [isSaving, setIsSaving] = useState(false);
   const [isUploading, setIsUploading] = useState(false);
+  const image = useCatalogImage("courses");
 
   const form = draft ?? data?.form;
 
@@ -40,7 +42,8 @@ export default function MasterCourseForm() {
     setSaveError("");
 
     try {
-      const result = await saveMasterCourse(courseId ?? null, form);
+      const payload = await image.prepare(form);
+      const result = await saveMasterCourse(courseId ?? null, payload);
 
       navigate(isEdit ? "/dashboard-master/courses" : `/dashboard-master/courses/${result.id}`);
     } catch (submitError) {
@@ -120,11 +123,11 @@ export default function MasterCourseForm() {
             </div>
             <MasterImageField
               label="صورة الكورس"
-              folder="courses"
+              disabled={isSaving}
               onUploadingChange={setIsUploading}
               value={form.image}
-              onChange={(image,imagePublicId) => setDraft({...form,image,imagePublicId:imagePublicId??form.imagePublicId})}
-              hint="الصورة تُضغط وتُرفع تلقائيًا إلى Cloudinary عند اختيارها في وضع الربط."
+              onChange={image.choose}
+              hint="تظهر المعاينة فورًا. تُرفع الصورة عند حفظ النموذج."
             />
             <MasterField
               label="حالة النشر"

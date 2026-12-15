@@ -1,4 +1,5 @@
-import { useEffect } from "react";
+import { useId } from "react";
+import useModalFocus from "../../../hooks/useModalFocus";
 import { createPortal } from "react-dom";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import { faXmark } from "@fortawesome/free-solid-svg-icons";
@@ -14,17 +15,8 @@ export default function MasterModal({
   size = "md",
   isBusy = false,
 }) {
-  useEffect(() => {
-    if (!isOpen) return undefined;
-
-    const handleKey = (event) => {
-      if (event.key === "Escape" && !isBusy) onClose();
-    };
-
-    document.addEventListener("keydown", handleKey);
-
-    return () => document.removeEventListener("keydown", handleKey);
-  }, [isOpen, isBusy, onClose]);
+  const dialogRef = useModalFocus(isOpen, onClose, isBusy);
+  const titleId = useId();
 
   if (!isOpen) return null;
 
@@ -41,11 +33,14 @@ export default function MasterModal({
       <section
         role="dialog"
         aria-modal="true"
+        aria-labelledby={titleId}
+        ref={dialogRef}
+        tabIndex={-1}
         className={`my-6 w-full ${widths[size] ?? widths.md} rounded-2xl border border-white/10 bg-[#0c1a2b] shadow-[0_18px_55px_rgba(0,0,0,0.45)]`}
       >
         <header className="flex items-start justify-between gap-4 border-b border-white/10 px-5 py-4 sm:px-6">
           <div className="min-w-0">
-            <h2 className="text-lg font-black text-white">{title}</h2>
+            <h2 id={titleId} className="text-lg font-black text-white">{title}</h2>
             {description && (
               <p className="mt-1 text-xs font-bold leading-6 text-white/45">{description}</p>
             )}

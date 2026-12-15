@@ -12,8 +12,13 @@ import { getGrades } from "./gradeService";
 import { getGradeLabel } from "../utils/gradeUtils";
 import { matchesSearch, paginate } from "../utils/paginate";
 import { UNKNOWN_LABEL as UNKNOWN } from "../constants/statusLabels";
+import { isBackendConfigured, requireSupabase, unwrap } from "../lib/supabaseClient";
+import { readComplete } from "../lib/completeRead";
+import { adminRpcPageResult, getAdminCachedRead } from "../lib/adminRpc";
+import { adminOptions } from "./adminOptionsService";
 
 export async function getMasterLessonAccessSummary() {
+  if (isBackendConfigured) return unwrap(requireSupabase().rpc("admin_lesson_access_summary"));
   const access = await getAllLessonAccess();
 
   return {
@@ -30,6 +35,13 @@ export async function getMasterLessonAccessPage({
   page = 1,
   pageSize = 15,
 } = {}) {
+  if (isBackendConfigured) {
+    const result = await unwrap(requireSupabase().rpc("admin_lesson_access_page", {
+      p_search: search, p_course_id: courseId === "all" ? null : courseId,
+      p_grade: grade === "all" ? null : grade, p_page: page, p_size: pageSize,
+    }));
+    return adminRpcPageResult(result, result.rows.map(row => ({ ...row, gradeLabel: getGradeLabel(row.gradeId) })));
+  }
   const [access, students, courses, lessons, grades] = await Promise.all([
     getAllLessonAccess(),
     getStudents(),
@@ -76,26 +88,26 @@ export async function getMasterLessonAccessPage({
 
 // خيارات نموذج منح الصلاحية: الطلاب + الكورسات ودروس كل كورس
 export async function getMasterLessonAccessOptions() {
-  const [students, courses, lessons] = await Promise.all([
-    getStudents(),
-    getAllCourses(),
-    getAllLessons(),
+  const [courses, grades] = await Promise.all([
+    isBackendConfigured ? adminOptions("courses", "title") : getAllCourses().then(rows => rows.map(row => ({ id: row.id, label: row.title }))),
+    getGrades(),
   ]);
+  return { courses, grades };
+}
 
-  return {
-    students: students.map((student) => ({
-      id: student.id,
-      label: student.name,
-      gradeLabel: getGradeLabel(student.grade),
-    })),
-    courses: courses.map((course) => ({
-      id: course.id,
-      label: course.title,
-      lessons: lessons
-        .filter((lesson) => String(lesson.courseId) === String(course.id))
-        .map((lesson) => ({ id: lesson.id, label: lesson.title, unitTitle: lesson.unitTitle })),
-    })),
-  };
+export async function getGrantableLessons(courseId) {
+  if (!courseId) return [];
+  if (!isBackendConfigured) {
+    return (await getAllLessons()).filter(row => row.courseId === courseId)
+      .map(row => ({ id: row.id, label: row.title, unitTitle: row.unitTitle }));
+  }
+  return getAdminCachedRead(`grantable-lessons:${courseId}`, async () => {
+    const db = requireSupabase();
+    const rows = await readComplete(count => db.from("lessons")
+      .select("id,title,units!inner(title,course_id)", count ? { count: "exact" } : {})
+      .eq("units.course_id", courseId).order("unit_id").order("position").order("id"));
+    return rows.map(row => ({ id: row.id, label: row.title, unitTitle: row.units.title }));
+  });
 }
 
 // منح درس أو أكتر: بيمنع التكرار ويرجّع كام اتمنح وكام كان موجود أصلًا
@@ -105,10 +117,17 @@ export async function grantMasterLessonAccess({ studentId, courseId, lessonIds }
   if (!Array.isArray(lessonIds) || lessonIds.length === 0)
     throw new Error("اختر درسًا واحدًا على الأقل.");
 
+  const uniqueIds = [...new Set(lessonIds)];
+  if (isBackendConfigured) {
+    const granted = await unwrap(requireSupabase().rpc("grant_lesson_access", {
+      p_student_id: studentId, p_lesson_ids: uniqueIds,
+    }));
+    return { granted, skipped: uniqueIds.length - granted };
+  }
   let granted = 0;
   let skipped = 0;
 
-  for (const lessonId of lessonIds) {
+  for (const lessonId of uniqueIds) {
     if (await hasLessonAccess(studentId, courseId, lessonId)) {
       skipped += 1;
     } else {

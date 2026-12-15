@@ -1,0 +1,48 @@
+// Intentionally fake providers. No module in this file can make a network call.
+const state = () => globalThis.finalEdgeFixture;
+
+export function createClient(url,key) {
+  if (url !== "http://127.0.0.1:59999" || key !== "discardable-fixture") throw Error("production adapter refused");
+  return state().db;
+}
+export function safeUid(id) {
+  if (!/^[0-9a-f-]{36}$/i.test(id)) throw Error("invalid synthetic id");
+  return id;
+}
+export async function getDoc(path) { return state().docs.get(path) ?? null; }
+export async function putDoc(path,value) {
+  state().docs.set(path,{id:path.split("/").at(-1),...value});
+}
+export async function createDoc(path,value) {
+  if (state().docs.has(path)) return null;
+  await putDoc(path,{...value,sequence:++state().sequence});
+  return getDoc(path);
+}
+export async function delDoc(path) { state().docs.delete(path); }
+export async function listDocs(path) {
+  const depth=path.split("/").length+1;
+  return {items:[...state().docs].filter(([key])=>key.startsWith(path+"/")&&key.split("/").length===depth).map(([,v])=>v),nextPageToken:""};
+}
+export async function recentMessages(uid,cursor) {
+  state().readOwners.push(uid);
+  const {items}=await listDocs(`chats/${uid}/messages`);
+  return {messages:items.filter(row=>cursor==null||row.sequence>cursor),cursor:state().sequence,reset:cursor==null,hasMore:false};
+}
+export async function clearChat(uid) {
+  if(state().failMedia) throw Error("synthetic provider unavailable");
+  let removed=0;
+  for(const path of state().docs.keys()) if(path.startsWith(`chats/${uid}/messages/`)){
+    state().docs.delete(path);removed++;
+  }
+  return removed;
+}
+export async function studentTelegramDocuments(collection,uid) {
+  return (await listDocs(collection)).items.filter(item=>item.uid===uid);
+}
+export async function removeStudentChatMetadata(uid) { state().docs.delete(`chats/${uid}`); }
+export async function countChatMessages(uid) { return (await recentMessages(uid)).messages.length; }
+export async function uploadBytes() { throw Error("no file in text fixture"); }
+export async function readBytes() { throw Error("no file in text fixture"); }
+export const decodeBase64 = atob;
+export const encodeBase64 = btoa;
+export const RESET_DOCUMENT = "__reset";

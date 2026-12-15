@@ -1,8 +1,10 @@
+import { notifyError } from "../../lib/notifications";
 import { toArabicError } from "../../utils/arabicErrors";
 import { signOut } from "../../services/authService";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { NavLink, useNavigate } from "react-router-dom";
+import { NavLink, useNavigate, useLocation } from "react-router-dom";
+import { getAdminUnreadCounts } from "../../services/masterUnreadService";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import {
   faBars,
@@ -78,6 +80,62 @@ const navItems = [
 export default function MasterSidebar() {
   const [isOpen, setIsOpen] = useState(false);
   const navigate = useNavigate();
+  const { pathname } = useLocation();
+  const [unread, setUnread] = useState({ subscriptions: 0, books: 0 });
+  const refreshUnread = useRef(null);
+  useEffect(() => {
+    let active = true;
+    let running = false;
+    let timer;
+    let lastFetch = -Infinity;
+    const pendingSeen = new Set();
+    async function refresh(kind) {
+      if (kind) pendingSeen.add(kind);
+      if (!active || running || document.visibilityState === 'hidden') return;
+      clearTimeout(timer);
+      const seen = pendingSeen.values().next().value;
+      running = true;
+      let successful = false;
+      try {
+        const counts = await getAdminUnreadCounts(seen);
+        successful = true;
+        if (seen) pendingSeen.delete(seen);
+        if (active) setUnread(counts);
+      } catch { /* Retain the last successful badge and retry on the next interval. */ }
+      finally {
+        running = false;
+        lastFetch = performance.now();
+        if (active && document.visibilityState === 'visible') {
+          timer = setTimeout(() => void refresh(), successful && pendingSeen.size ? 0 : 60_000);
+        }
+      }
+    }
+    function onVisible() {
+      if (document.visibilityState === 'hidden') clearTimeout(timer);
+      else if (performance.now() - lastFetch >= 10_000 || pendingSeen.size) void refresh();
+      else if (!running) {
+        clearTimeout(timer);
+        timer = setTimeout(() => void refresh(), 60_000);
+      }
+    }
+    refreshUnread.current = refresh;
+    // Give the initial route a chance to combine the read and seen marker.
+    timer = setTimeout(() => void refresh(), 0);
+    window.addEventListener('focus', onVisible);
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      active = false;
+      refreshUnread.current = null;
+      clearTimeout(timer);
+      window.removeEventListener('focus', onVisible);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, []);
+  const seenKind = pathname.startsWith('/dashboard-master/book-requests') ? 'books'
+    : pathname.startsWith('/dashboard-master/subscriptions') ? 'subscriptions' : null;
+  useEffect(() => {
+    if (seenKind) void refreshUnread.current?.(seenKind);
+  }, [seenKind]);
 
   const handleNavClick = () => {
     if (isOpen) setIsOpen(false);
@@ -90,7 +148,7 @@ export default function MasterSidebar() {
       setIsOpen(false);
       navigate("/login", { replace: true });
     } catch (error) {
-      window.alert(toArabicError(error, "تعذّر تسجيل الخروج."));
+      notifyError(toArabicError(error, "تعذّر تسجيل الخروج."));
     }
   };
 
@@ -101,7 +159,7 @@ export default function MasterSidebar() {
         <button
           type="button"
           onClick={() => setIsOpen(true)}
-          className="fixed left-5 top-5 z-[800] flex h-11 w-11 cursor-pointer items-center justify-center rounded-xl border border-gold/20 bg-[#071321]/95 text-lg text-gold shadow-[0_8px_25px_rgba(0,0,0,0.25)] backdrop-blur-xl transition-all duration-300 hover:bg-gold hover:text-midnight xl:hidden"
+          className="fixed left-5 top-3 z-[800] flex h-11 w-11 cursor-pointer items-center justify-center rounded-xl border border-gold/20 bg-[#071321]/95 text-lg text-gold shadow-[0_8px_25px_rgba(0,0,0,0.25)] backdrop-blur-xl transition-all duration-300 hover:bg-gold hover:text-midnight xl:hidden"
           aria-label="فتح قائمة لوحة التحكم"
         >
           <FontAwesomeIcon icon={faBars} />
@@ -187,7 +245,12 @@ export default function MasterSidebar() {
                       <FontAwesomeIcon icon={item.icon} className="text-sm" />
                     </span>
 
-                    <span className="truncate">{item.name}</span>
+                    <span className="min-w-0 flex-1 truncate">{item.name}</span>
+                    {!pathname.startsWith(item.path) && (item.path.endsWith('/book-requests') ? unread.books : item.path.endsWith('/subscriptions') ? unread.subscriptions : 0) > 0 && (
+                      <span aria-label="طلبات جديدة لم تُشاهد" className="inline-flex min-w-6 shrink-0 items-center justify-center rounded-full bg-red-500 px-1.5 py-0.5 text-xs font-black text-white">
+                        {item.path.endsWith('/book-requests') ? unread.books : unread.subscriptions}
+                      </span>
+                    )}
                   </>
                 )}
               </NavLink>

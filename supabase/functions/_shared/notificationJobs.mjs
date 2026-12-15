@@ -12,18 +12,22 @@ const PATHS = {
   essay_review: '/dashboard-master/results',
 };
 
-export function notificationMessage(job) {
+export function notificationMessage(job, transactionId, senderPhone) {
   const event = String(job?.event_type || '');
   const label = LABELS[event];
   if (!label) throw new Error('Unsupported notification type');
   const title = String(job.payload?.title || '').replace(/[\r\n\u0000-\u001f]/g, ' ').trim().slice(0, 160);
-  const reference = String(job.payload?.reference || '').replace(/[^\p{L}\p{N}_-]/gu, '').slice(0, 50);
+  const transfer = String(transactionId ?? '').replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g, ' ').trim().slice(0, 256);
   const amount = Number(job.payload?.amount);
   const parts = [`🔔 ${label}`];
   if (title) parts.push(`المحتوى: ${title}`);
-  if (reference) parts.push(`رقم الطلب: ${reference}`);
+  if (event !== 'essay_review') {
+    const phone = String(senderPhone ?? '');
+    parts.push(`الرقم المحوّل منه: ${/^01[0125][0-9]{8}$/.test(phone) ? phone : 'غير مسجل'}`);
+    if (transfer) parts.push(`رقم عملية التحويل: ${transfer}`);
+  }
   if (event !== 'essay_review' && job.payload?.amount != null && Number.isFinite(amount) && amount >= 0) {
-    parts.push(`القيمة: ${amount.toFixed(2)} ج.م`);
+    parts.push(`القيمة: ${amount} ج.م`);
   }
   return parts.join('\n');
 }

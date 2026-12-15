@@ -1,4 +1,7 @@
 import { useEffect, useState } from "react";
+import { metadataForCourse, setRouteMetadata } from "../utils/routeMetadata";
+import PageLoadState from "./Shared/PageLoadState";
+import { toArabicError } from "../utils/arabicErrors";
 
 import { useParams, Link } from "react-router-dom";
 
@@ -60,7 +63,14 @@ export default function CourseDetails() {
 
   const [openSection, setOpenSection] = useState(null);
   const [course, setCourse] = useState(undefined);
+  useEffect(() => {
+    const metadata = metadataForCourse(courseId, course);
+    if (metadata) setRouteMetadata(metadata);
+  }, [course, courseId]);
+  const [loadError, setLoadError] = useState("");
+  const [retryKey, setRetryKey] = useState(0);
   const [isEnrolled, setIsEnrolled] = useState(false);
+  const [accessReady, setAccessReady] = useState(false);
   const [courseSections, setCourseSections] = useState([]);
   const [lessonAccess, setLessonAccess] = useState([]);
 
@@ -68,6 +78,9 @@ export default function CourseDetails() {
     let cancelled = false;
 
     async function loadCourseDetails() {
+      setCourse(undefined);
+      setAccessReady(false);
+      setLoadError("");
       try {
         const [currentCourse, student] = await Promise.all([
           getCourseById(courseId),
@@ -82,6 +95,7 @@ export default function CourseDetails() {
           setIsEnrolled(false);
           setCourseSections([]);
           setLessonAccess([]);
+          setAccessReady(true);
           return;
         }
 
@@ -96,13 +110,15 @@ export default function CourseDetails() {
         setIsEnrolled(enrolled);
         setCourseSections(sections);
         setLessonAccess(accessList);
-      } catch {
+        setAccessReady(true);
+      } catch (error) {
         if (cancelled) return;
-
+        setLoadError(toArabicError(error, "تعذر تحميل تفاصيل الكورس."));
         setCourse(null);
         setIsEnrolled(false);
         setCourseSections([]);
         setLessonAccess([]);
+        setAccessReady(true);
       }
     }
 
@@ -111,7 +127,7 @@ export default function CourseDetails() {
     return () => {
       cancelled = true;
     };
-  }, [courseId]);
+  }, [courseId, retryKey]);
 
   const totalLessons = courseSections.reduce(
     (total, section) => total + section.lessons.length,
@@ -130,8 +146,14 @@ export default function CourseDetails() {
 
   const canViewCourseContent = isEnrolled || hasLessonAccess;
 
-  if (course === undefined) {
-    return null;
+  if (course === undefined || !accessReady || loadError) {
+    return (
+      <main className="min-h-screen bg-midnight pt-16 text-white" dir="rtl">
+        <Navbar />
+        <PageLoadState loading={!loadError} error={loadError} label="جاري تحميل تفاصيل الكورس..." onRetry={() => setRetryKey((n) => n + 1)} />
+        <Footer />
+      </main>
+    );
   }
 
   if (!course) {

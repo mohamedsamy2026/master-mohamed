@@ -1,6 +1,8 @@
 import {isBackendConfigured,requireSupabase,unwrap} from "../lib/supabaseClient";
 import {camelize} from "../mappers/case";
 import { v4 as uuidv4 } from "uuid";
+import { getCachedQuery, invalidateQueryPrefixes } from "../lib/queryCache";
+import { readComplete } from "../lib/completeRead";
 
 import lessons from "../data/lessons";
 
@@ -8,7 +10,14 @@ import lessons from "../data/lessons";
 
 // خدمات الطالب: الوحدات اللي فيها دروس فقط
 export async function getUnitsByCourseId(courseId) {
-  if(isBackendConfigured){return (await getAllUnitsByCourseId(courseId)).filter(u=>u.lessons.length);}
+  if (isBackendConfigured) {
+    return getCachedQuery(`course:outline:${courseId}`, async () => {
+      const rows = await unwrap(requireSupabase().from("units")
+        .select("id,course_id,title,position,lessons(id,unit_id,title,duration_label,description,position)")
+        .eq("course_id", courseId).order("position").order("id"));
+      return rows.map(mapUnit).filter(unit => unit.lessons.length);
+    }, 30_000);
+  }
 
   return lessons
     .filter((unit) => String(unit.courseId) === String(courseId))
@@ -17,6 +26,40 @@ export async function getUnitsByCourseId(courseId) {
       lessons: Array.isArray(unit.lessons) ? unit.lessons : [],
     }))
     .filter((unit) => unit.lessons.length > 0);
+}
+
+export function getStudentLessonContext(courseId, lessonId) {
+  return unwrap(requireSupabase().rpc("student_lesson_context", {
+    p_course_id: courseId, p_lesson_id: lessonId,
+  }));
+}
+
+export function invalidateLessonIndex() {
+  invalidateQueryPrefixes(["course:outline:", "master:list:", "master:unit-labels:"]);
+}
+
+export async function getUnitLabels(courseId) {
+  if (!isBackendConfigured) return lessons.filter(unit => !courseId || String(unit.courseId) === String(courseId));
+  return getCachedQuery(`master:unit-labels:${courseId || "all"}`, async () => {
+    const rows = await readComplete(count => {
+      let query = requireSupabase().from("units").select("id,course_id,title", count ? { count:"exact" } : {});
+      if (courseId) query = query.eq("course_id",courseId);
+      return query.order("course_id").order("position").order("id");
+    });
+    return rows.map(row=>({id:row.id,courseId:row.course_id,title:row.title}));
+  },30_000);
+}
+
+export async function getLessonLabels(ids) {
+  const keys = [...new Set(ids.map(String))];
+  if (!isBackendConfigured) return (await getAllLessons()).filter(lesson=>keys.includes(String(lesson.id)));
+  const rows = [];
+  for (let offset=0; offset<keys.length; offset+=50) {
+    const chunk=keys.slice(offset,offset+50);
+    rows.push(...await readComplete(count=>requireSupabase().from("lessons")
+      .select("id,title",count ? {count:"exact"} : {}).in("id",chunk).order("id")));
+  }
+  return rows;
 }
 
 // خدمات لوحة المستر

@@ -1,3 +1,4 @@
+import { getNewPasswordError } from '../utils/passwordPolicy';
 import { toArabicError } from "../utils/arabicErrors";
 import { signUp } from "../services/authService";
 import { useNavigate } from "react-router-dom";
@@ -137,9 +138,9 @@ function validateSignupForm(formData, grades) {
 
     errors.password = "يرجى إدخال كلمة المرور.";
 
-  } else if (formData.password.length < 5) {
+  } else if (getNewPasswordError(formData.password)) {
 
-    errors.password = "كلمة المرور يجب أن تكون 5 أحرف على الأقل.";
+    errors.password = getNewPasswordError(formData.password);
 
   }
 

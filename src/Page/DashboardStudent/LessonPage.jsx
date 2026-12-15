@@ -1,5 +1,8 @@
 import {isBackendConfigured} from "../../lib/supabaseClient";
 import { useEffect, useMemo, useState } from "react";
+import PageLoadState from "../../Components/Shared/PageLoadState";
+import { toArabicError } from "../../utils/arabicErrors";
+import { useAuth } from "../../context/authContextValue";
 
 import { Link, useNavigate, useParams } from "react-router-dom";
 
@@ -15,9 +18,11 @@ import { getCurrentStudent } from "../../services/studentService";
 
 import { getCourseById } from "../../services/courseService";
 
-import { getUnitsByCourseId, getLessonMedia } from "../../services/lessonService";
+import { getUnitsByCourseId, getStudentLessonContext } from "../../services/lessonService";
 
-import { getExamsByCourseId } from "../../services/examService";
+import { getExamsByCourseIds } from "../../services/examService";
+import { getResultsByStudentId } from "../../services/resultService";
+import { getStudentExamAction } from "../../utils/studentExamPresentation";
 
 import { isStudentEnrolled } from "../../services/enrollmentService";
 
@@ -34,28 +39,39 @@ import {
 
 export default function LessonPage() {
   const { courseId, lessonId } = useParams();
+  const { profile } = useAuth();
+  const studentId = profile?.id;
 
   const navigate = useNavigate();
 
   const [course, setCourse] = useState(undefined);
+  const [loadError, setLoadError] = useState("");
+  const [retryKey, setRetryKey] = useState(0);
 
   const [units, setUnits] = useState([]);
 
   const [exams, setExams] = useState([]);
+  // undefined: checking, null: result lookup unavailable, array: authoritative attempts.
+  const [studentExamResults, setStudentExamResults] = useState(undefined);
 
-  const [isEnrolled, setIsEnrolled] = useState(null);
-
-  const [hasCurrentLessonAccess, setHasCurrentLessonAccess] = useState(null);
-  const [mediaState, setMediaState] = useState({ lessonId: null, media: null, error: false });
+  const routeKey = JSON.stringify([courseId, lessonId, studentId, retryKey]);
+  const [access, setAccess] = useState(null);
+  const currentAccess = access?.key === routeKey ? access : null;
+  const isEnrolled = currentAccess?.enrolled ?? null;
+  const hasCurrentLessonAccess = currentAccess?.granted ?? null;
+  const media = currentAccess?.media ?? null;
 
   useEffect(() => {
     let cancelled = false;
 
     async function loadLessonPage() {
+      setCourse(undefined);
+      setStudentExamResults(undefined);
+      setLoadError("");
       try {
-        const [currentCourse, currentStudent] = await Promise.all([
+        const [currentCourse, currentStudentId] = await Promise.all([
           getCourseById(courseId),
-          getCurrentStudent(),
+          isBackendConfigured ? studentId : getCurrentStudent().then(student => student?.id),
         ]);
 
         if (cancelled) return;
@@ -64,26 +80,30 @@ export default function LessonPage() {
           setCourse(null);
           setUnits([]);
           setExams([]);
-          setIsEnrolled(false);
-          setHasCurrentLessonAccess(false);
+          setStudentExamResults([]);
+          setAccess({ key: routeKey, enrolled: false, granted: false });
           return;
         }
 
-        if (!currentStudent) {
+        if (!currentStudentId) {
           setCourse(currentCourse);
           setUnits([]);
           setExams([]);
-          setIsEnrolled(false);
-          setHasCurrentLessonAccess(false);
+          setStudentExamResults([]);
+          setAccess({ key: routeKey, enrolled: false, granted: false });
           return;
         }
 
-        const [currentUnits, courseExams, enrolled, currentLessonAccess] =
+        const [currentUnits, courseExams, lessonContext, studentResults] =
           await Promise.all([
             getUnitsByCourseId(courseId),
-            getExamsByCourseId(courseId),
-            isStudentEnrolled(currentStudent.id, courseId),
-            hasLessonAccess(currentStudent.id, courseId, lessonId),
+            getExamsByCourseIds([courseId]),
+            isBackendConfigured ? getStudentLessonContext(courseId, lessonId) : Promise.all([
+              isStudentEnrolled(currentStudentId, courseId),
+              hasLessonAccess(currentStudentId, courseId, lessonId),
+            ]).then(([enrolled, granted]) => ({ enrolled, granted })),
+            // If results cannot load, never claim this exam is unattempted.
+            getResultsByStudentId(currentStudentId).catch(() => null),
           ]);
 
         if (cancelled) return;
@@ -91,16 +111,16 @@ export default function LessonPage() {
         setCourse(currentCourse);
         setUnits(currentUnits);
         setExams(courseExams);
-        setIsEnrolled(enrolled);
-        setHasCurrentLessonAccess(currentLessonAccess);
-      } catch {
+        setStudentExamResults(studentResults);
+        setAccess({ key: routeKey, ...lessonContext });
+      } catch (error) {
         if (cancelled) return;
-
+        setLoadError(toArabicError(error, "تعذر تحميل بيانات الدرس."));
         setCourse(null);
         setUnits([]);
         setExams([]);
-        setIsEnrolled(false);
-        setHasCurrentLessonAccess(false);
+        setStudentExamResults(null);
+        setAccess(null);
       }
     }
 
@@ -109,24 +129,8 @@ export default function LessonPage() {
     return () => {
       cancelled = true;
     };
-  }, [courseId, lessonId]);
+  }, [courseId, lessonId, routeKey, studentId]);
 
-  useEffect(() => {
-    if (!isBackendConfigured || !(isEnrolled || hasCurrentLessonAccess)) return;
-    let active = true;
-    getLessonMedia(lessonId)
-      .then((lessonMedia) => {
-        if (active) setMediaState({ lessonId, media: lessonMedia, error: false });
-      })
-      .catch(() => {
-        if (active) setMediaState({ lessonId, media: null, error: true });
-      });
-    return () => { active = false; };
-  }, [lessonId, isEnrolled, hasCurrentLessonAccess]);
-
-  const media = (isEnrolled || hasCurrentLessonAccess) && mediaState.lessonId === lessonId
-    ? mediaState.media
-    : null;
 
   const currentLessonInfo = (() => {
     for (const unit of units) {
@@ -182,19 +186,17 @@ export default function LessonPage() {
     );
   }, [currentUnit, exams]);
 
+  const relatedExamAction = getStudentExamAction(relatedExam?.id, studentExamResults);
+
   // روابط الفيديو والملزمة بتيجي من بيانات الدرس نفسها (الداتا/الخدمة)
   const videoUrl = isBackendConfigured ? media?.videoUrl ?? null : currentLesson?.videoUrl ?? null;
 
   const materialUrl = isBackendConfigured ? media?.materialUrl ?? null : currentLesson?.materialUrl ?? null;
 
-  // Loading
-
-  if (
-    course === undefined ||
-    isEnrolled === null ||
-    hasCurrentLessonAccess === null
-  ) {
-    return null;
+  // Loading errors are not evidence that the lesson was deleted.
+  if (loadError) return <PageLoadState error={loadError} onRetry={() => setRetryKey((n) => n + 1)} className="pt-28" />;
+  if (course === undefined || isEnrolled === null || hasCurrentLessonAccess === null) {
+    return <PageLoadState loading label="جاري تحميل الدرس والتحقق من صلاحية الوصول..." className="pt-28" />;
   }
 
   // Lesson does not exist
@@ -307,13 +309,7 @@ export default function LessonPage() {
 
         {/* Video */}
 
-        {isBackendConfigured && mediaState.lessonId === lessonId && mediaState.error ? (
-          <div role="alert" className="rounded-2xl border border-red-400/30 bg-red-400/10 p-5 text-sm text-white">
-            تعذر تحميل محتوى الدرس. تأكد من الاتصال أو صلاحية الاشتراك، ثم أعد تحميل الصفحة.
-          </div>
-        ) : (
-          <LessonVideo videoUrl={videoUrl} />
-        )}
+        <LessonVideo videoUrl={videoUrl} />
 
         {/* Lesson Info */}
 
@@ -370,14 +366,17 @@ export default function LessonPage() {
                       <h2 className="mt-1 truncate text-sm font-extrabold text-white sm:text-base">
                         {relatedExam.title}
                       </h2>
+                      {relatedExamAction.status && (
+                        <p className="mt-2 text-xs font-bold text-gold" role="status">{relatedExamAction.status}</p>
+                      )}
                     </div>
                   </div>
 
                   <Link
-                    to={`/dashboard-student/exams/${relatedExam.id}`}
+                    to={relatedExamAction.to}
                     className="inline-flex items-center justify-center gap-2 rounded-xl bg-gold px-5 py-3 text-sm font-extrabold text-midnight transition-all duration-300 hover:bg-gold-light"
                   >
-                    بدء الاختبار
+                    {relatedExamAction.label}
                     <FontAwesomeIcon icon={faArrowRight} />
                   </Link>
                 </div>

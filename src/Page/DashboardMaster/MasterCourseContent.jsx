@@ -55,6 +55,7 @@ export default function MasterCourseContent() {
   const [notice, setNotice] = useState("");
   const [actionError, setActionError] = useState("");
   const [modal, setModal] = useState(null);
+  const [modalError, setModalError] = useState("");
   const [isBusy, setIsBusy] = useState(false);
   const [confirmTarget, setConfirmTarget] = useState(null);
 
@@ -82,10 +83,13 @@ export default function MasterCourseContent() {
     }
   };
 
-  const openUnitModal = (unit) =>
+  const openUnitModal = (unit) => {
+    setModalError("");
     setModal({ kind: "unit", unitId: unit?.id ?? null, form: { title: unit?.title ?? "" } });
+  };
 
-  const openLessonModal = (unit, lesson) =>
+  const openLessonModal = (unit, lesson) => {
+    setModalError("");
     setModal({
       kind: "lesson",
       unitId: unit.id,
@@ -101,12 +105,14 @@ export default function MasterCourseContent() {
           }
         : { ...EMPTY_LESSON },
     });
+  };
 
   const updateModalForm = (name, value) =>
     setModal({ ...modal, form: { ...modal.form, [name]: value } });
 
   const submitModal = async (event) => {
     event.preventDefault();
+    setModalError("");
 
     const ok = await run(
       () =>
@@ -117,6 +123,7 @@ export default function MasterCourseContent() {
     );
 
     if (ok) setModal(null);
+    else setModalError("تعذّر حفظ البيانات. راجع الحقول والروابط ثم حاول مرة أخرى.");
   };
 
   const askDeleteUnit = async (unit) => {
@@ -375,6 +382,9 @@ export default function MasterCourseContent() {
       >
         {modal && (
           <form onSubmit={submitModal} className="space-y-4">
+            <MasterNotice type="error" onClose={() => { setModalError(""); setActionError(""); }}>
+              {actionError || modalError}
+            </MasterNotice>
             {modal.kind === "unit" ? (
               <MasterField
                 label="اسم الوحدة"
@@ -415,7 +425,7 @@ export default function MasterCourseContent() {
                   placeholder="https://www.youtube.com/watch?v=..."
                 />
                 <MasterField
-                  label="رابط ملف الملزمة (Google Drive)"
+                  label="رابط ملف أو مجلد الملزمة (Google Drive)"
                   name="materialUrl"
                   dir="ltr"
                   value={modal.form.materialUrl}
@@ -423,7 +433,7 @@ export default function MasterCourseContent() {
                   placeholder="https://drive.google.com/file/d/.../view"
                 />
                 <p className="text-xs leading-6 text-white/60">
-                  استخدم رابط YouTube غير مدرج ورابط ملف Google Drive مع صلاحية عرض مناسبة. الروابط الخارجية يمكن مشاركتها بعد الوصول إليها، ولا توفر حماية تمنع النسخ تمامًا.
+                  استخدم رابط YouTube في خانة الفيديو، ورابط ملف أو مجلد Google Drive في خانة الملزمة. فعّل «أي شخص لديه الرابط — مشاهد» للمواد المخصصة للطلاب فقط. وقد يمنع مالك فيديو YouTube تشغيله داخل الموقع.
                 </p>
                 <MasterField
                   label="اسم الملزمة"

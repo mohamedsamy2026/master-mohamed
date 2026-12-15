@@ -30,8 +30,13 @@ export async function updateQuestion(id,patch){
  if(isBackendConfigured){const prev=await getQuestionById(id);if(!prev)throw Error('السؤال غير موجود');const payload={...prev,...patch,id,examId:prev.examId};await unwrap(requireSupabase().rpc('save_questions',{p_exam_id:prev.examId,p_rows:[payload]}));return getQuestionById(id);}
  const item=questions.find(q=>String(q.id)===String(id));if(!item)throw Error('السؤال غير موجود');Object.assign(item,patch);return {...item};
 }
-export async function deleteQuestion(id){
- if(isBackendConfigured)return (await unwrap(requireSupabase().from('questions').delete().eq('id',id).select('id'))).length>0;
+export async function deleteQuestion(id,examId){
+ if(isBackendConfigured){
+  if(!id)return false;
+  const parentId=examId ?? (await getQuestionById(id))?.examId;
+  if(!parentId)return false;
+  return (await unwrap(requireSupabase().rpc('delete_exam_questions',{p_exam_id:parentId,p_question_id:id})))>0;
+ }
  const i=questions.findIndex(q=>String(q.id)===String(id));if(i<0)return false;questions.splice(i,1);return true;
 }
 export async function moveQuestion(id,direction){
@@ -39,6 +44,6 @@ export async function moveQuestion(id,direction){
  const q=questions.find(x=>String(x.id)===String(id));if(!q)return false;const group=questions.filter(x=>String(x.examId)===String(q.examId)).sort((a,b)=>a.order-b.order);const idx=group.indexOf(q),other=group[idx+(direction==='up'?-1:1)];if(!other)return false;[q.order,other.order]=[other.order,q.order];return true;
 }
 export async function deleteQuestionsByExamId(examId){
- if(isBackendConfigured)return (await unwrap(requireSupabase().from('questions').delete().eq('exam_id',examId).select('id'))).length;
+ if(isBackendConfigured)return unwrap(requireSupabase().rpc('delete_exam_questions',{p_exam_id:examId,p_question_id:null}));
  const old=questions.length;for(let i=questions.length-1;i>=0;i--)if(String(questions[i].examId)===String(examId))questions.splice(i,1);return old-questions.length;
 }

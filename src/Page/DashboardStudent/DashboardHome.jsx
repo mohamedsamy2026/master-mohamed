@@ -1,16 +1,19 @@
 import { getExamAvailability } from "../../utils/examAvailability";
 // COMPONENTS
 import DashboardEmptyState from "../../Components/DashboardStudent/EmptyState";
+import PageLoadState from "../../Components/Shared/PageLoadState";
+import { toArabicError } from "../../utils/arabicErrors";
 import { getGradeLabel } from "../../utils/gradeUtils";
 
 // SERVICES
-import { getCurrentStudent } from "../../services/studentService";
+import { useAuth } from "../../context/authContextValue";
+import { camelize } from "../../mappers/case";
 import { getCourses } from "../../services/courseService";
 import {
   getEnrollmentsByStudentId,
   isEnrollmentActive,
 } from "../../services/enrollmentService";
-import { getExamsByCourseId } from "../../services/examService";
+import { getExamsByCourseIds } from "../../services/examService";
 import { getResultsByStudentId } from "../../services/resultService";
 
 // IMGS
@@ -26,42 +29,41 @@ import {
 } from "@fortawesome/free-solid-svg-icons";
 
 // HOOKS
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 // REACT ROUTER
 import { Link } from "react-router-dom";
 
 export default function DashboardHome() {
-  const [currentStudent, setCurrentStudent] = useState(null);
+  // AuthProvider has already loaded this profile for the protected route.
+  // Reuse it instead of issuing another getUser() + profiles SELECT.
+  const { profile } = useAuth();
+  const currentStudent = useMemo(
+    () => profile ? { ...camelize(profile), grade: profile.grade_id } : null,
+    [profile],
+  );
   const [courses, setCourses] = useState([]);
   const [enrollments, setEnrollments] = useState([]);
   const [exams, setExams] = useState([]);
   const [results, setResults] = useState([]);
+  const [isLoading, setIsLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
+  const [retryKey, setRetryKey] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
 
     async function loadDashboardData() {
+      setIsLoading(true);
+      setLoadError("");
       try {
-        const student = await getCurrentStudent();
-
-        if (cancelled) return;
-
-        setCurrentStudent(student);
-
-        if (!student) {
-          setCourses([]);
-          setEnrollments([]);
-          setExams([]);
-          setResults([]);
-          return;
-        }
+        if (!currentStudent) throw new Error("تعذر قراءة بيانات الحساب.");
 
         const [allCourses, studentEnrollments, studentResults] =
           await Promise.all([
             getCourses(),
-            getEnrollmentsByStudentId(student.id),
-            getResultsByStudentId(student.id),
+            getEnrollmentsByStudentId(currentStudent.id),
+            getResultsByStudentId(currentStudent.id),
           ]);
 
         if (cancelled) return;
@@ -76,25 +78,19 @@ export default function DashboardHome() {
         );
 
         // جلب كل امتحانات الكورسات المشترك فيها الطالب
-        const examGroups = await Promise.all(
-          activeCourseIds.map((courseId) => getExamsByCourseId(courseId)),
-        );
+        const studentExams = await getExamsByCourseIds(activeCourseIds);
 
         if (cancelled) return;
-
-        const studentExams = examGroups.flat();
 
         setCourses(allCourses);
         setEnrollments(studentEnrollments);
         setExams(studentExams);
         setResults(studentResults);
-      } catch {
+      } catch (error) {
         if (cancelled) return;
-
-        setCourses([]);
-        setEnrollments([]);
-        setExams([]);
-        setResults([]);
+        setLoadError(toArabicError(error, "تعذر تحميل لوحة الطالب. حاول مرة أخرى."));
+      } finally {
+        if (!cancelled) setIsLoading(false);
       }
     }
 
@@ -103,7 +99,7 @@ export default function DashboardHome() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [currentStudent, retryKey]);
 
   // =========================================================
   // Student Courses
@@ -200,6 +196,11 @@ export default function DashboardHome() {
         </div>
       </section>
 
+      {isLoading ? (
+        <PageLoadState loading label="جاري تجهيز لوحة الطالب..." />
+      ) : loadError ? (
+        <PageLoadState error={loadError} onRetry={() => setRetryKey((value) => value + 1)} />
+      ) : (
       <div className="px-5 py-10 sm:px-8 lg:px-10 lg:py-14">
         {/* Courses */}
 
@@ -272,7 +273,7 @@ export default function DashboardHome() {
               title="لم تشترك في أي كورس بعد"
               description="استكشف الكورسات المتاحة وابدأ رحلتك التعليمية."
               buttonText="استكشف الكورسات"
-              buttonTo="/courses"
+              buttonTo="/dashboard-student/courses"
             />
           )}
         </section>
@@ -395,6 +396,7 @@ export default function DashboardHome() {
           </div>
         </section>
       </div>
+      )}
     </>
   );
 }

@@ -1,4 +1,11 @@
+import { normalizePaymentSenderPhone, isPaymentSenderPhone } from "../utils/paymentSenderPhone";
 import { useEffect, useMemo, useState } from "react";
+import PageLoadState from "../Components/Shared/PageLoadState";
+import PaymentStatus from "../Components/PaymentStatus";
+import { useAuth } from "../context/authContextValue";
+import usePaymentSubmission from "../hooks/usePaymentSubmission";
+import { canReceivePayment } from "../utils/paymentRequests";
+import { toArabicError } from "../utils/arabicErrors";
 
 import { Link, useParams } from "react-router-dom";
 
@@ -33,6 +40,11 @@ import { getPaymentMethodById } from "../services/paymentMethodService";
 
 export default function Subscription() {
   const { courseId, planId } = useParams();
+  const { session } = useAuth();
+  return <SubscriptionCheckout key={`${session?.user?.id}:${courseId}:${planId}`} courseId={courseId} planId={planId} />;
+}
+
+function SubscriptionCheckout({ courseId, planId }) {
   const [course, setCourse] = useState(undefined);
   const [currentStudent, setCurrentStudent] = useState(null);
   const [paymentMethod, setPaymentMethod] = useState(null);
@@ -40,12 +52,16 @@ export default function Subscription() {
   const [isEnrolled, setIsEnrolled] = useState(false);
   const [existingRequest, setExistingRequest] = useState(null);
   const [transactionId, setTransactionId] = useState("");
+  const [senderPhone, setSenderPhone] = useState("");
   const [errors, setErrors] = useState({});
   const [isLoading, setIsLoading] = useState(true);
-  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [loadError, setLoadError] = useState("");
+  const [retryKey, setRetryKey] = useState(0);
+  const { result, showStatus, isSubmitting, submit, verify } = usePaymentSubmission({
+    studentId: currentStudent?.id, courseId,
+  });
   const [isCopied, setIsCopied] = useState(false);
   const [isReferenceCopied, setIsReferenceCopied] = useState(false);
-  const [submittedRequest, setSubmittedRequest] = useState(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -53,6 +69,7 @@ export default function Subscription() {
     async function loadSubscriptionData() {
       try {
         setIsLoading(true);
+        setLoadError("");
 
         const [currentCourse, student, vodafoneCash] = await Promise.all([
           getCourseById(courseId),
@@ -62,15 +79,17 @@ export default function Subscription() {
 
         if (cancelled) return;
 
-        if (!currentCourse || !student || !vodafoneCash) {
+        if (!currentCourse || !student) {
           setCourse(currentCourse ?? null);
           setCurrentStudent(student ?? null);
           setPaymentMethod(vodafoneCash ?? null);
-          setIsLoading(false);
           return;
         }
 
-        const enrolled = await isStudentEnrolled(student.id, courseId);
+        const [enrolled, pendingRequest] = await Promise.all([
+          isStudentEnrolled(student.id, courseId),
+          getPendingSubscriptionRequest({ studentId: student.id, courseId }),
+        ]);
 
         if (cancelled) return;
 
@@ -78,16 +97,7 @@ export default function Subscription() {
           ? currentCourse.subscriptionPlans
           : [];
 
-        const plan =
-          plans.find((item) => String(item.id) === String(planId)) ?? null;
-
-        const pendingRequest = await getPendingSubscriptionRequest({
-          studentId: student.id,
-          courseId,
-          planId,
-        });
-
-        if (cancelled) return;
+        const plan = plans.find((item) => String(item.id) === String(planId)) ?? null;
 
         setCourse(currentCourse);
         setCurrentStudent(student);
@@ -95,9 +105,9 @@ export default function Subscription() {
         setSelectedPlan(plan);
         setIsEnrolled(enrolled);
         setExistingRequest(pendingRequest);
-      } catch {
+      } catch (error) {
         if (cancelled) return;
-
+        setLoadError(toArabicError(error, "تعذر تحميل بيانات الاشتراك."));
         setCourse(null);
         setCurrentStudent(null);
         setPaymentMethod(null);
@@ -116,7 +126,7 @@ export default function Subscription() {
     return () => {
       cancelled = true;
     };
-  }, [courseId, planId]);
+  }, [courseId, planId, retryKey]);
 
   const formattedPrice = useMemo(() => {
     if (selectedPlan?.price === null || selectedPlan?.price === undefined) {
@@ -126,9 +136,8 @@ export default function Subscription() {
     return `${new Intl.NumberFormat("ar-EG").format(selectedPlan.price)} جنيه`;
   }, [selectedPlan]);
 
-  const isSubmitted = Boolean(submittedRequest) || Boolean(existingRequest);
-
-  const requestToDisplay = submittedRequest || existingRequest;
+  const requestToDisplay = result?.receipt || existingRequest;
+  const isSubmitted = Boolean(requestToDisplay);
 
   const handleCopyNumber = async () => {
     if (!paymentMethod?.accountNumber) return;
@@ -182,11 +191,13 @@ export default function Subscription() {
   const handleSubmit = async (e) => {
     e.preventDefault();
 
-    if (!currentStudent || !course || !selectedPlan) {
+    if (!currentStudent || !course || !selectedPlan || isEnrolled || isSubmitted ||
+        isSubmitting || !canReceivePayment(paymentMethod)) {
       return;
     }
 
     const normalizedTransactionId = transactionId.trim();
+    const normalizedSenderPhone = normalizePaymentSenderPhone(senderPhone);
 
     if (!normalizedTransactionId) {
       setErrors({
@@ -204,26 +215,31 @@ export default function Subscription() {
       return;
     }
 
-    setErrors({});
-    setIsSubmitting(true);
+    if (!isPaymentSenderPhone(normalizedSenderPhone)) {
+      setErrors({ senderPhone: "أدخل رقم موبايل مصري صحيح مكون من 11 رقمًا." });
+      return;
+    }
 
+    setErrors({});
     try {
-      const request = await createSubscriptionRequest({
+      const request = await submit(() => createSubscriptionRequest({
         studentId: currentStudent.id,
         courseId: course.id,
         planId: selectedPlan.id,
         amount: selectedPlan.price,
         transactionId: normalizedTransactionId,
+        senderPhone: normalizedSenderPhone,
         paymentMethodId: paymentMethod.id,
-      });
-
-      setSubmittedRequest(request);
+      }), normalizedTransactionId);
+      if (request) {
+        setTransactionId("");
+        setSenderPhone("");
+      }
     } catch (error) {
       setErrors({
-        transactionId: error?.message || "حدث خطأ أثناء إرسال الطلب.",
+        transactionId: toArabicError(error, "لم يُقبل الطلب. راجع بيانات التحويل ولا تحوّل المبلغ مرة أخرى."),
       });
-    } finally {
-      setIsSubmitting(false);
+      setRetryKey((current) => current + 1);
     }
   };
 
@@ -233,8 +249,13 @@ export default function Subscription() {
     ? `https://wa.me/20${whatsappNumber.replace(/^0/, "")}`
     : "#";
 
-  if (isLoading) {
-    return null;
+  if (isLoading || loadError) {
+    return (
+      <main dir="rtl" className="min-h-screen bg-midnight pt-16 text-white">
+        <Navbar />
+        <PageLoadState loading={isLoading} error={loadError} label="جاري تحميل بيانات الاشتراك..." onRetry={() => setRetryKey((n) => n + 1)} />
+      </main>
+    );
   }
 
   if (!course || !currentStudent) {
@@ -261,7 +282,16 @@ export default function Subscription() {
     );
   }
 
-  if (!selectedPlan) {
+  if (showStatus) {
+    return (
+      <div className="min-h-screen bg-midnight text-white">
+        <Navbar />
+        <PaymentStatus result={result} busy={isSubmitting} onVerify={verify} onRetry={handleSubmit} />
+      </div>
+    );
+  }
+
+  if (!isSubmitted && !isEnrolled && (!selectedPlan || !canReceivePayment(paymentMethod))) {
     return (
       <main dir="rtl" className="min-h-screen bg-midnight text-white">
         <Navbar />
@@ -270,7 +300,7 @@ export default function Subscription() {
           <h1 className="text-3xl font-black">الاشتراك غير متاح</h1>
 
           <p className="mt-3 text-white/50">
-            نوع الاشتراك المطلوب غير موجود لهذا الكورس.
+            {!selectedPlan ? "نوع الاشتراك المطلوب غير موجود لهذا الكورس." : "لا توجد وسيلة دفع متاحة حاليًا."}
           </p>
 
           <Link
@@ -285,7 +315,7 @@ export default function Subscription() {
     );
   }
 
-  if (isEnrolled) {
+  if (isEnrolled && !isSubmitted) {
     return (
       <main dir="rtl" className="min-h-screen bg-midnight text-white">
         <Navbar />
@@ -321,7 +351,7 @@ export default function Subscription() {
     <main dir="rtl" className="min-h-screen bg-midnight text-white">
       <Navbar />
 
-      <section className="relative overflow-hidden border-b border-white/5">
+      {!isSubmitted && <section className="relative overflow-hidden border-b border-white/5">
         <div className="absolute inset-0 bg-[radial-gradient(circle_at_85%_0%,rgba(212,175,55,0.12),transparent_32%),radial-gradient(circle_at_10%_100%,rgba(18,52,78,0.30),transparent_36%)]" />
 
         <div className="relative mx-auto max-w-6xl px-4 pb-12 pt-28 sm:px-6 lg:px-8">
@@ -461,10 +491,10 @@ export default function Subscription() {
             </div>
           </div>
         </div>
-      </section>
+      </section>}
 
       {/* ================= Subscription Form ================= */}
-      <section className="mx-auto max-w-4xl px-4 py-14 sm:px-6 lg:px-8 lg:py-20">
+      <section className={isSubmitted ? "mx-auto max-w-4xl px-4 pb-14 pt-32 sm:px-6 lg:px-8" : "mx-auto max-w-4xl px-4 py-14 sm:px-6 lg:px-8 lg:py-20"}>
         {isSubmitted ? (
           <div className="overflow-hidden rounded-[2rem] border border-green-400/20 p-7 shadow-[0_25px_80px_rgba(0,0,0,0.35)] sm:p-10 bg-[radial-gradient(circle_at_80%_15%,rgba(212,175,55,0.10),transparent_35%),linear-gradient(180deg,#10233a_0%,#071220_100%)]">
             <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-2xl border border-green-400/20 bg-green-400/10 text-xl text-green-400">
@@ -473,16 +503,17 @@ export default function Subscription() {
 
             <div className="mt-6 text-center">
               <span className="text-sm font-bold text-green-400">
-                تم إرسال الطلب بنجاح
+                {existingRequest ? "يوجد طلب اشتراك لهذا الكورس" : "تم إرسال الطلب بنجاح"}
               </span>
 
-              <h2 className="mt-2 text-2xl font-black text-white sm:text-3xl">
-                طلب الاشتراك في انتظار المراجعة
-              </h2>
+              <h1 className="mt-2 text-2xl font-black text-white sm:text-3xl">
+                طلب الاشتراك في {course.title} في انتظار المراجعة
+              </h1>
 
               <p className="mx-auto mt-3 max-w-xl text-sm leading-7 text-white/50">
-                تم تسجيل طلبك بنجاح. سيقوم الـMaster بمراجعة عملية التحويل
-                وتفعيل الاشتراك بعد التأكد منها.
+                {requestToDisplay.planId === "monthly" ? "اشتراك شهري" : "اشتراك ترم"}
+                {" · "}{new Intl.NumberFormat("ar-EG").format(requestToDisplay.amount)} جنيه.
+                {" "}احتفظ برقم الطلب ولا تحوّل المبلغ مرة أخرى.
               </p>
             </div>
 
@@ -539,7 +570,7 @@ export default function Subscription() {
               </div>
             </div>
 
-            <div className="mt-7 flex justify-center">
+            {whatsappNumber && <div className="mt-7 flex justify-center">
               <a
                 href={whatsappUrl}
                 target="_blank"
@@ -549,11 +580,11 @@ export default function Subscription() {
               >
                 <FontAwesomeIcon icon={faWhatsapp} />
               </a>
-            </div>
+            </div>}
 
-            <div className="mt-3 text-center text-xs text-white/35">
+            {whatsappNumber && <div className="mt-3 text-center text-xs text-white/35">
               في حالة وجود أي مشكلة يمكنك التواصل معنا.
-            </div>
+            </div>}
 
             <div className="mt-8 flex flex-col justify-center gap-3 sm:flex-row">
               <Link
@@ -575,8 +606,7 @@ export default function Subscription() {
               </h2>
 
               <p className="mx-auto mt-3 max-w-xl text-sm leading-7 text-white/45">
-                بعد إتمام التحويل، أدخل رقم عملية التحويل كما ظهر لك لإرسال طلب
-                الاشتراك.
+                بعد إتمام التحويل، أدخل رقم العملية ورقم الهاتف المحوّل منه لإرسال طلب الاشتراك.
               </p>
             </div>
 
@@ -599,6 +629,7 @@ export default function Subscription() {
                     id="transactionId"
                     type="text"
                     name="transactionId"
+                    disabled={isSubmitting}
                     value={transactionId}
                     onChange={handleTransactionChange}
                     placeholder="أدخل رقم عملية التحويل"
@@ -620,6 +651,23 @@ export default function Subscription() {
                     {errors.transactionId}
                   </p>
                 )}
+              </div>
+
+              <div className="mt-4">
+                <label htmlFor="senderPhone" className="mb-2 block text-xs font-semibold text-white/70">
+                  رقم الهاتف المحوّل منه
+                </label>
+                <input id="senderPhone" name="senderPhone" type="tel" inputMode="numeric"
+                  dir="ltr" autoComplete="off" maxLength={11} required disabled={isSubmitting}
+                  value={senderPhone} onChange={(event) => {
+                    setSenderPhone(normalizePaymentSenderPhone(event.target.value));
+                    setErrors((previous) => ({ ...previous, senderPhone: undefined }));
+                  }}
+                  placeholder="01XXXXXXXXX" aria-invalid={Boolean(errors.senderPhone)}
+                  aria-describedby="senderPhone-help"
+                  className="h-[3.25rem] w-full rounded-xl border border-white/10 bg-[#040c16]/50 px-4 text-sm text-warm-white outline-none transition-all duration-300 placeholder:text-white/25 focus:border-gold/60 focus:bg-gold/[0.03]" />
+                <p id="senderPhone-help" className="mt-2 text-xs text-white/55">رقم المحفظة التي أرسلت منها المبلغ، حتى لو لم يكن رقمك الشخصي.</p>
+                {errors.senderPhone && <p role="alert" className="mt-2 text-xs text-red-400">{errors.senderPhone}</p>}
               </div>
 
               <div className="mt-5 rounded-2xl border border-gold/10 bg-gold/[0.03] p-4">

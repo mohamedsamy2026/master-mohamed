@@ -15,8 +15,10 @@ import {
 } from "../../Components/DashboardMaster/Shared/masterStyles";
 import useAsyncData from "../../hooks/useAsyncData";
 import { formatBytes } from "../../utils/formatters";
+import { getMasterStorageUsage } from "../../services/masterStorageService";
 import {
   changeMasterPassword,
+  changeMasterEmail,
   deleteAllMasterChatMessages,
   getMasterChatSummary,
   getMasterSettings,
@@ -57,6 +59,7 @@ function useSection(initial, save) {
       await save(form);
       setMessage({ type: "success", text: successText });
       if (afterSave) afterSave();
+      else setDraft(null);
     } catch (saveError) {
       setMessage({ type: "error", text: toArabicError(saveError) });
     } finally {
@@ -70,8 +73,13 @@ function useSection(initial, save) {
 export default function MasterSettings() {
   const [refreshKey, setRefreshKey] = useState(0);
   const { data, loading, error } = useAsyncData(() => getMasterSettings(), [refreshKey]);
+  const storageState = useAsyncData(() => getMasterStorageUsage(), [refreshKey]);
+  const storageData = storageState.data;
+  // A missing quota is not a reason to hide a real usage number.
+  const providers = storageData?.storage ?? [];
 
   const profile = useSection(data?.profile ?? null, saveMasterProfile);
+  const emailChange = useSection({ newEmail: "" }, changeMasterEmail);
   const password = useSection(
     { currentPassword: "", newPassword: "", confirmPassword: "" },
     changeMasterPassword,
@@ -135,7 +143,7 @@ export default function MasterSettings() {
             >
               <form
                 onSubmit={(event) =>
-                  profile.submit(event, "تم حفظ بيانات الحساب.", reloadAfterSave)
+                  profile.submit(event, "تم حفظ بيانات الحساب.", () => { profile.setDraft(null); reloadAfterSave(); })
                 }
                 className="space-y-4"
               >
@@ -159,16 +167,16 @@ export default function MasterSettings() {
                     required
                   />
                   <MasterField
-                    label="البريد الإلكتروني"
+                    label="البريد الحالي (تسجيل الدخول)"
                     name="email"
                     type="email"
                     dir="ltr"
                     value={profile.form.email}
                     onChange={profile.update}
-                    required
+                    readOnly
                   />
                   <MasterField
-                    label="رابط Telegram"
+                    label="تليجرام المستر (@username أو رابط t.me)"
                     name="telegramUrl"
                     dir="ltr"
                     value={profile.form.telegramUrl}
@@ -177,8 +185,21 @@ export default function MasterSettings() {
                     required
                   />
                 </div>
+                <p className="text-xs text-white/50">اكتب @اسم_المستخدم أو الرابط الكامل. تحديث البريد يتم من القسم المنفصل أدناه.</p>
                 <button type="submit" disabled={profile.isSaving} className={primaryButtonClass}>
                   {profile.isSaving ? "جارٍ الحفظ..." : "حفظ بيانات الحساب"}
+                </button>
+              </form>
+            </SectionCard>
+
+            <SectionCard title="طلب تغيير البريد الإلكتروني" description="لتغيير بريد تسجيل الدخول، أرسل طلبًا منفصلًا واتبع رابط التأكيد في بريدك. قد تحتاج إلى تأكيد العنوانين حسب إعدادات الحساب.">
+              <form onSubmit={(event) => emailChange.submit(event,
+                "تم إرسال طلب تغيير البريد. افتح رسائل التأكيد قبل استخدام البريد الجديد.",
+                () => emailChange.setDraft({ newEmail: "" }))} className="space-y-4">
+                <MasterNotice type={emailChange.message.type || "success"}>{emailChange.message.text}</MasterNotice>
+                <MasterField label="البريد الجديد" name="newEmail" type="email" dir="ltr" value={emailChange.form.newEmail} onChange={emailChange.update} required />
+                <button type="submit" disabled={emailChange.isSaving} className={primaryButtonClass}>
+                  {emailChange.isSaving ? "جارٍ إرسال الطلب..." : "طلب تغيير البريد الإلكتروني"}
                 </button>
               </form>
             </SectionCard>
@@ -241,7 +262,7 @@ export default function MasterSettings() {
               >
                 <form
                   onSubmit={(event) =>
-                    payment.submit(event, "تم حفظ بيانات الدفع.", reloadAfterSave)
+                    payment.submit(event, "تم حفظ بيانات الدفع.", () => { payment.setDraft(null); reloadAfterSave(); })
                   }
                   className="space-y-4"
                 >
@@ -284,33 +305,41 @@ export default function MasterSettings() {
               </SectionCard>
             )}
 
-            <SectionCard
-              title="المساحة المستخدمة"
-              description="المساحة المستخدمة والمتبقية لكل خدمة."
-            >
-              {(data.storageError || data.storageWarning) && (
+            {(storageState.loading || storageState.error || Boolean(storageData)) && (
+              <SectionCard
+                title="المساحة المستخدمة"
+                description="نعرض فقط قياسات الاستخدام المتاحة والموثوقة."
+              >
+              {storageState.loading && !storageData && (
+                <p role="status" className="mb-4 text-sm font-bold text-white/50">جاري جلب قياسات التخزين...</p>
+              )}
+              {(storageState.error || storageData?.warning) && (
                 <p role="alert" className="mb-4 text-sm font-bold text-gold">
-                  {data.storageError || data.storageWarning}
+                  {storageState.error || storageData?.warning}
                 </p>
               )}
-              {data.storageUpdatedAt && (
+              {storageData?.updatedAt && (
                 <p className="mb-4 text-xs font-bold text-white/45">
-                  آخر قياس: {new Date(data.storageUpdatedAt).toLocaleString("ar-EG")}
-                  {data.storageCached ? " (بيانات محفوظة لمدة تصل إلى ساعة)" : ""}
+                  آخر قياس: {new Date(storageData?.updatedAt).toLocaleString("ar-EG")}
+                  {storageData?.cached ? " (بيانات محفوظة لمدة تصل إلى ساعة)" : ""}
+                </p>
+              )}
+              {providers.length === 0 && !storageState.loading && !storageState.error && (
+                <p className="text-xs font-bold leading-6 text-white/50">
+                  لا تتوفر قياسات موثوقة للمساحة حاليًا.
                 </p>
               )}
               <ul className="space-y-5">
-                {data.storage.map((item) => (
+                {providers.map((item) => (
                   <li key={item.provider}>
                     <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
                       <p className="text-sm font-black text-white">{item.label}</p>
-                      <div className="flex items-center gap-2">
-                        <span className="text-xs font-bold text-white/55">
-                          {item.usedBytes == null ? "غير متاح" : formatBytes(item.usedBytes)} من {item.limitBytes == null ? "حد غير متاح" : formatBytes(item.limitBytes)}
-                        </span>
-                      </div>
+                      <p className="text-xs font-bold text-white/55">
+                        {item.usedBytes == null ? "الاستخدام غير متاح" : `المستخدم: ${formatBytes(item.usedBytes)}`}
+                        {item.limitBytes == null ? "" : ` من ${formatBytes(item.limitBytes)}`}
+                      </p>
                     </div>
-                    {item.percent != null ? (
+                    {item.percent != null && (
                       <div
                         className="h-2.5 overflow-hidden rounded-full bg-white/[0.06]"
                         role="progressbar"
@@ -324,59 +353,73 @@ export default function MasterSettings() {
                           style={{ width: `${item.percent}%` }}
                         />
                       </div>
-                    ) : (
-                      <p className="text-xs font-bold text-white/45">نسبة الاستهلاك غير متاحة لعدم معرفة الحد الرسمي.</p>
                     )}
-                    <p className="mt-2 text-xs font-bold text-white/40">
-                      المتبقي: {item.remainingBytes == null ? "غير معروف" : formatBytes(item.remainingBytes)}
-                      {item.percent == null ? "" : ` (${100 - item.percent}%)`}
-                    </p>
-                    {(item.error || item.note) && (
-                      <p className={`mt-1 text-xs font-bold ${item.error ? "text-gold" : "text-white/40"}`}>
-                        {item.error || item.note}
+                    {item.remainingBytes != null && (
+                      <p className="mt-2 text-xs font-bold text-white/40">
+                        المتبقي: {formatBytes(item.remainingBytes)} ({100 - item.percent}%)
                       </p>
                     )}
+                    {item.error && <p className="mt-1 text-xs text-gold">{item.error}</p>}
+                    {item.note && <p className="mt-1 text-xs text-white/50">{item.note}</p>}
+                    {Number.isFinite(item.creditsUsed) && <p className="mt-1 text-xs text-white/60">
+                      أرصدة Cloudinary المستخدمة: {item.creditsUsed}{Number.isFinite(item.creditsLimit) ? ` من ${item.creditsLimit}` : ""}
+                    </p>}
+                    {Number.isFinite(item.firestoreReads) ? <p className="mt-1 text-xs text-white/60">
+                      قراءات مستندات Firestore في آخر يوم مكتمل (UTC): {item.firestoreReads.toLocaleString("ar-EG")}
+                    </p> : item.firestoreError && <p className="mt-1 text-xs text-gold">{item.firestoreError}</p>}
                   </li>
                 ))}
               </ul>
-            </SectionCard>
+              </SectionCard>
+            )}
 
             <SectionCard
               title="حالة الإشعارات"
-              description="إشعارات Telegram لطلبات الاشتراك والكتب والتصحيح، ويتم تسليمها بواسطة المهمة المجدولة."
+              description="متابعة إشعارات طلبات الاشتراك والكتب والنتائج."
             >
-              {data.notifications ? (
-                <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-                  {[
-                    { label: "تم إرسالها", value: data.notifications.delivered },
-                    { label: "في الانتظار / إعادة المحاولة", value: data.notifications.pending },
-                    { label: "جاهزة للإرسال الآن", value: data.notifications.dueNow },
-                    { label: "فشلت بعد المحاولات", value: data.notifications.failed },
-                  ].map((item) => (
-                    <div key={item.label} className="rounded-xl border border-white/10 bg-white/[0.03] p-3">
-                      <p className="text-xs font-bold leading-5 text-white/55">{item.label}</p>
-                      <p className="mt-2 text-2xl font-black text-white">{item.value}</p>
-                    </div>
-                  ))}
-                </div>
+              {storageData?.notifications ? (
+                <>
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                    {[
+                      { label: "تم إرسالها", value: storageData.notifications.delivered },
+                      { label: "في الانتظار", value: storageData.notifications.pending },
+                      { label: "تعذر إرسالها", value: storageData.notifications.failed },
+                      { label: "رسائل الشات المنتظرة", value: storageData.notifications.chatPending },
+                      { label: "رسائل الشات المتعثرة", value: storageData.notifications.chatFailed },
+                      { label: "إرسال الشات غير مؤكّد", value: storageData.notifications.chatUncertain },
+                    ].map((item) => (
+                      <div key={item.label} className="rounded-xl border border-white/10 bg-white/[0.03] p-3">
+                        <p className="text-xs font-bold leading-5 text-white/55">{item.label}</p>
+                        <p className="mt-2 text-2xl font-black text-white">{item.value ?? "غير متاح"}</p>
+                      </div>
+                    ))}
+                  </div>
+                  {(!storageData.notifications.workerLastRunAt || storageData.notifications.workerStale) &&
+                    (storageData.notifications.pending > 0 || storageData.notifications.chatPending > 0) && (
+                      <p role="status" className="mt-3 text-xs font-bold leading-6 text-gold">
+                        يوجد إشعارات بانتظار الإرسال، والإرسال التلقائي غير نشط حاليًا.
+                      </p>
+                    )}
+                  {storageData.notifications.workerLastRunAt && (
+                    <p className="mt-3 text-xs font-bold leading-6 text-white/45">
+                      آخر متابعة للإشعارات: {new Date(storageData.notifications.workerLastRunAt).toLocaleString("ar-EG")}
+                    </p>
+                  )}
+                  {storageData.notifications.workerLastAckErrors > 0 && <p className="mt-2 text-xs text-gold">
+                    تعذّر تأكيد {storageData.notifications.workerLastAckErrors} من تحديثات الإشعارات في آخر تشغيل.
+                  </p>}
+                  {storageData.notifications.chatLastError === true && <p role="alert" className="mt-2 text-xs text-gold">
+                    تعذّرت متابعة طابور الشات في آخر تشغيل.
+                  </p>}
+                  {storageData.notifications.chatDue > 0 && <p className="mt-2 text-xs text-white/55">
+                    رسائل شات حان موعد إرسالها: {storageData.notifications.chatDue}.
+                  </p>}
+                </>
               ) : (
                 <p className="text-sm font-bold text-white/50">
-                  بيانات طابور الإشعارات غير متاحة. راجع ترحيل قاعدة البيانات ودالة storage-usage.
+                  {storageState.loading ? "جارٍ تحديث حالة الإشعارات..." : "حالة الإشعارات غير متاحة حاليًا."}
                 </p>
               )}
-              <p className="mt-3 text-xs font-bold leading-6 text-white/45">
-                آخر تشغيل لمهمة الإشعارات: {data.notifications?.workerLastRunAt
-                  ? new Date(data.notifications.workerLastRunAt).toLocaleString("ar-EG")
-                  : "لم يُسجّل تشغيل بعد"}.
-              </p>
-              {data.notifications?.workerStale && (
-                  <p role="alert" className="mt-2 text-xs font-bold text-gold">
-                    تنبيه: المهمة لم تُشغّل خلال آخر 10 دقائق. راجع إعداد Supabase Cron.
-                  </p>
-                )}
-              <p className="mt-2 text-xs font-bold leading-6 text-white/45">
-                لو الطلبات معلّقة، راجع تشغيل Supabase Cron وأسرار Telegram. نجاح اختبار الكود وحده لا يعني وصول إشعار فعلي.
-              </p>
             </SectionCard>
 
             <SectionCard title="منطقة الحذف" description="إجراءات نهائية لا يمكن التراجع عنها.">
@@ -384,7 +427,7 @@ export default function MasterSettings() {
                 <div>
                   <p className="text-sm font-black text-white">حذف كل المحادثات</p>
                   <p className="mt-1 text-xs font-bold text-white/45">
-                    {data.chatMessagesCount == null ? "تعذّر جلب عدد الرسائل حاليًا." : `${data.chatMessagesCount} رسالة محفوظة حاليًا.`}
+                    يُحسب عدد الرسائل عند طلب الحذف، لتسريع فتح الإعدادات.
                   </p>
                 </div>
                 <button type="button" onClick={askDeleteChats} className={dangerButtonClass}>

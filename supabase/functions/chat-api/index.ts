@@ -1,21 +1,25 @@
 import { adminClient } from '../_shared/auth.ts';
-import { corsResponse, preflight } from '../_shared/cors.ts';
+import { browserHandler, corsResponse, preflight } from '../_shared/cors.ts';
 import {
   createDoc,
   delDoc,
-  deleteBytes,
   getDoc,
   putDoc,
   listDocs,
   recentMessages,
   clearChat,
+  countChatMessages,
   uploadBytes,
   readBytes,
   decodeBase64,
   encodeBase64,
   safeUid,
 } from '../_shared/firebase.ts';
-import { sendChatToMaster, cleanupStudentTelegram } from '../_shared/telegram.ts';
+import { cleanupStudentTelegram } from '../_shared/telegram.ts';
+import { deliverOne, enqueueChat, readySavedChat } from '../_shared/chatDelivery.ts';
+import { readLimitedJsonObject, RequestBodyError } from '../_shared/limitedJson.mjs';
+import { edgeGate, logFailure } from '../_shared/edgeSafety.mjs';
+import { probeMessage, validCursor } from '../_shared/chatSync.mjs';
 
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const MAX_BODY = 1000000;
@@ -29,11 +33,12 @@ function publicMessage(message: Record<string, unknown>) {
     type: message.type,
     text: message.text || '',
     createdAt: message.createdAt,
+    revision: message.sequence,
     hasImage: Boolean(message.storagePath),
   };
 }
 
-Deno.serve(async (req) => {
+Deno.serve(browserHandler(async (req) => {
   const preflightResponse = preflight(req);
   if (preflightResponse) return preflightResponse;
   if (req.method !== 'POST') return corsResponse({ error: 'طريقة الطلب غير مدعومة.' }, 405);
@@ -47,37 +52,30 @@ Deno.serve(async (req) => {
     if (authError || !user) return corsResponse({ error: 'انتهت جلسة الدخول. سجّل الدخول مرة أخرى.' }, 401);
 
     const uid = safeUid(user.id);
-    const { data: profile, error: profileError } = await db
-      .from('profiles')
-      .select('role')
-      .eq('id', uid)
-      .maybeSingle();
-    if (profileError || !profile || !['student', 'admin'].includes(profile.role)) {
-      return corsResponse({ error: 'ليست لديك صلاحية لاستخدام المحادثات.' }, 403);
-    }
-
-    const raw = await req.text();
-    if (raw.length > MAX_BODY) return corsResponse({ error: 'الصورة أو الرسالة كبيرة جدًا.' }, 413);
     let input: Record<string, unknown>;
     try {
-      const parsed = JSON.parse(raw);
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw Error('invalid');
-      input = parsed;
-    } catch {
-      return corsResponse({ error: 'بيانات الطلب غير صحيحة.' }, 400);
+      input = await readLimitedJsonObject(req, MAX_BODY);
+    } catch (error) {
+      const status = error instanceof RequestBodyError ? error.status : 400;
+      return corsResponse({ error: status === 413 ? 'الصورة أو الرسالة كبيرة جدًا.'
+        : status === 408 ? 'انتهت مهلة استلام الطلب.' : 'بيانات الطلب غير صحيحة.' }, status);
     }
 
     const action = String(input.action || '');
-    if (['list', 'image', 'send'].includes(action) && profile.role !== 'student') {
-      return corsResponse({ error: 'هذه المحادثة مخصصة للطلاب فقط.' }, 403);
-    }
-    if (['count', 'deleteAll'].includes(action) && profile.role !== 'admin') {
-      return corsResponse({ error: 'هذا الإجراء متاح للمستر فقط.' }, 403);
+    const operation = ['list', 'image', 'send'].includes(action) ? `chat-${action}`
+      : ['count', 'deleteAll'].includes(action) ? 'chat-admin' : null;
+    if (!operation) return corsResponse({ error: 'عملية غير معروفة.' }, 400);
+    const gate = await edgeGate(db, uid, operation);
+    if (gate.status !== 200) {
+      return corsResponse({ error: gate.status === 429 ? 'طلبات كثيرة. انتظر قليلًا وأعد المحاولة.'
+        : 'ليست لديك صلاحية لاستخدام هذه العملية.' }, gate.status);
     }
 
     if (action === 'list') {
-      const messages = await recentMessages(uid, 50);
-      return corsResponse({ messages: messages.map(publicMessage) });
+      const cursor = input.cursor;
+      if (cursor != null && !validCursor(cursor)) return corsResponse({ error: 'مؤشر المحادثة غير صالح.' }, 400);
+      const page = await recentMessages(uid, cursor as Parameters<typeof recentMessages>[1]);
+      return corsResponse({ ...page, messages: page.messages.map(publicMessage) });
     }
 
     if (action === 'image') {
@@ -107,17 +105,39 @@ Deno.serve(async (req) => {
       }
       const id = suppliedId || crypto.randomUUID();
       const messagePath = `chats/${uid}/messages/${id}`;
+      async function respondToSaved(saved: Record<string, unknown>, bytes?: Uint8Array | null) {
+        let phase;
+        try {
+          phase = await readySavedChat(db,uid,id);
+          if (!phase) {
+            await enqueueChat(db, uid, id);
+            phase = await readySavedChat(db,uid,id);
+          }
+        } catch (error) {
+          logFailure('chat_enqueue', error);
+          // The browser retries the same already saved message identifier.
+          return corsResponse({ error: 'حُفظت الرسالة، وتعذر جدولة الإشعار. أعد المحاولة لنفس الرسالة.' }, 503);
+        }
+        const result = { message: { ...publicMessage(saved), imageUrl: bytes ? `data:image/webp;base64,${input.image}` : null } };
+        if (phase==='delivered') return corsResponse({ ...result, telegramDelivered:true, alreadySaved:true });
+        if (phase==='failed'||phase==='uncertain') return corsResponse({ ...result, telegramDelivered:false });
+        const task = deliverOne(db, uid, id, bytes ?? undefined).catch(error => {
+          logFailure('chat_delivery', error);
+          return 'retry';
+        });
+        const runtime = (globalThis as typeof globalThis & { EdgeRuntime?: { waitUntil: (task: Promise<unknown>) => void } }).EdgeRuntime;
+        if (runtime) {
+          runtime.waitUntil(task);
+          return corsResponse({ ...result, telegramQueued: true });
+        }
+        const outcome = await task;
+        return corsResponse({ ...result, telegramDelivered: outcome === 'delivered', telegramQueued: outcome === 'retry' });
+      }
 
       // A retry of a successfully saved message must not create another copy.
       const existing = await getDoc(messagePath);
-      if (existing) return corsResponse({ message: publicMessage(existing), alreadySaved: true });
+      if (existing) return respondToSaved(existing);
 
-      // Basic per-student throttling. For stricter quotas use atomic counters at launch.
-      const chatState = await getDoc(`chats/${uid}`);
-      const lastSentAt = new Date(String(chatState?.updatedAt || '')).getTime();
-      if (Number.isFinite(lastSentAt) && Date.now() - lastSentAt < 2000) {
-        return corsResponse({ error: 'أرسلت رسالة للتو. انتظر ثانيتين قبل الإرسال مرة أخرى.' }, 429);
-      }
 
       let bytes: Uint8Array | null = null;
       let storagePath: string | null = null;
@@ -136,6 +156,9 @@ Deno.serve(async (req) => {
       }
 
       const now = new Date().toISOString();
+      // Persist delivery intent first, so a crash after the Firestore commit
+      // cannot strand the notification. The worker verifies the message exists.
+      await enqueueChat(db,uid,id,true);
       // The parent document is used for discovering chats when the teacher deletes all.
       await putDoc(`chats/${uid}`, { uid, updatedAt: now });
       if (bytes && storagePath) await uploadBytes(storagePath, bytes, 'image/webp');
@@ -150,35 +173,17 @@ Deno.serve(async (req) => {
           storagePath,
         });
       } catch (error) {
-        if (storagePath) await deleteBytes(storagePath).catch(() => {});
-        throw error;
+        const probe = await probeMessage(() => getDoc(messagePath));
+        if (probe.state !== 'saved') throw error;
+        created = probe.saved;
       }
       if (!created) {
         const saved = await getDoc(messagePath);
-        return corsResponse({ message: saved ? publicMessage(saved) : { id, type, text, senderRole: 'student', createdAt: now }, alreadySaved: true });
+        if (!saved) return corsResponse({ error: 'تعذّر تأكيد حفظ الرسالة. حاول مرة أخرى.' }, 503);
+        return respondToSaved(saved);
       }
 
-      // Chat storage is independent of Telegram availability. Telegram delivery is phase 9.
-      let telegramDelivered = false;
-      let telegramQueued = false;
-      const telegramText = `رسالة من الطالب\nID: ${uid}\n${text}`;
-      try {
-        await sendChatToMaster(uid, telegramText, storagePath);
-        telegramDelivered = true;
-      } catch (error) {
-        console.error('chat notification failed', String(error));
-        try {
-          await putDoc(`telegram_pending/${id}`, { uid, text: telegramText, storagePath, createdAt: now });
-          telegramQueued = true;
-        } catch (queueError) {
-          console.error('chat notification queue failed', String(queueError));
-        }
-      }
-      return corsResponse({
-        message: { ...publicMessage({ ...created, id }), imageUrl: bytes ? `data:image/webp;base64,${input.image}` : null },
-        telegramDelivered,
-        telegramQueued,
-      });
+      return respondToSaved(created, bytes);
     }
 
     if (action === 'count') {
@@ -186,13 +191,9 @@ Deno.serve(async (req) => {
       let pageToken = '';
       do {
         const page = await listDocs('chats', 100, pageToken);
-        for (const chat of page.items) {
-          let token = '';
-          do {
-            const messages = await listDocs(`chats/${chat.id}/messages`, 100, token);
-            total += messages.items.length;
-            token = messages.nextPageToken;
-          } while (token);
+        for (let index=0; index<page.items.length;index+=5) {
+          const counts=await Promise.all(page.items.slice(index,index+5).map(chat=>countChatMessages(chat.id)));
+          total += counts.reduce((sum,count)=>sum+count,0);
         }
         pageToken = page.nextPageToken;
       } while (pageToken);
@@ -208,14 +209,16 @@ Deno.serve(async (req) => {
           deletedMessages += await clearChat(chat.id);
           await cleanupStudentTelegram(chat.id);
         }
-        if (page.items.length < 100) break;
+        const jobs=await db.from('chat_delivery_queue').delete().in('student_id',page.items.map(chat=>chat.id));
+        if (jobs.error) throw jobs.error;
+        if (!page.nextPageToken) break;
       }
       for (const collection of ['telegram_map', 'telegram_selected', 'telegram_pending']) {
         for (;;) {
           const page = await listDocs(collection, 100);
           if (!page.items.length) break;
           for (const item of page.items) await delDoc(`${collection}/${item.id}`);
-          if (page.items.length < 100) break;
+          if (!page.nextPageToken) break;
         }
       }
       return corsResponse({ deletedMessages });
@@ -223,7 +226,7 @@ Deno.serve(async (req) => {
 
     return corsResponse({ error: 'عملية غير معروفة.' }, 400);
   } catch (error) {
-    console.error('chat-api failed', String(error));
+    logFailure('chat_api', error);
     return corsResponse({ error: 'تعذّر تنفيذ العملية. تأكد من إعداد Firebase وحاول مجددًا.' }, 500);
   }
-});
+}));

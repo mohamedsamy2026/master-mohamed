@@ -1,3 +1,5 @@
+import { getCachedQuery, invalidateQueryPrefixes } from "../lib/queryCache";
+import { readComplete } from "../lib/completeRead";
 import {isBackendConfigured,requireSupabase,unwrap} from "../lib/supabaseClient";
 import {camelize} from "../mappers/case";
 import { v4 as uuidv4 } from "uuid";
@@ -5,15 +7,21 @@ import { v4 as uuidv4 } from "uuid";
 import enrollments from "../data/enrollments";
 
 export async function getEnrollments() {
-  if(isBackendConfigured){return (await unwrap(requireSupabase().from("enrollments").select("*"))).map(mapEnrollment);}
+  if (isBackendConfigured) {
+    const rows = await readComplete(count => requireSupabase().from("enrollments")
+      .select("*", count ? { count: "exact" } : {}).order("id"));
+    return rows.map(mapEnrollment);
+  }
 
   return [...enrollments];
 }
 
 export async function getEnrollmentsByStudentId(studentId) {
-  if(isBackendConfigured){return (await unwrap(requireSupabase().from("enrollments").select("*").eq("student_id",studentId))).map(mapEnrollment);}
-
-  return enrollments.filter((enrollment) => String(enrollment.studentId) === String(studentId));
+  if (!studentId) return [];
+  return getCachedQuery(`student:enrollments:${studentId}`, async () => {
+    if(isBackendConfigured){return (await unwrap(requireSupabase().from("enrollments").select("*").eq("student_id",studentId))).map(mapEnrollment);}
+    return enrollments.filter((enrollment) => String(enrollment.studentId) === String(studentId));
+  }, 5_000);
 }
 
 // المصدر الوحيد لتعريف "الاشتراك النشط": الحالة active ولم ينتهِ تاريخه.
@@ -40,7 +48,7 @@ export async function isStudentEnrolled(studentId, courseId) {
 
 // يُستخدم عند قبول طلب اشتراك من لوحة المستر.
 // التجديد يمدّ السجل القائم (status = active) حتى لو انتهى تاريخه، فلا يتكرر السجل.
-export async function createEnrollment({
+async function __createEnrollment({
 
   studentId,
   courseId,
@@ -87,7 +95,7 @@ export async function createEnrollment({
   return newEnrollment;
 }
 
-export async function deleteEnrollmentsByStudentId(studentId) {
+async function __deleteEnrollmentsByStudentId(studentId) {
   if(isBackendConfigured){return (await unwrap(requireSupabase().from("enrollments").delete().eq("student_id",studentId).select("id"))).length;}
 
   let deletedCount = 0;
@@ -115,7 +123,7 @@ export async function getEnrollmentById(enrollmentId) {
   return enrollment ? { ...enrollment } : null;
 }
 
-export async function updateEnrollment(enrollmentId, patch) {
+async function __updateEnrollment(enrollmentId, patch) {
   if(isBackendConfigured){if(patch.status==="ended"){await unwrap(requireSupabase().rpc("end_enrollment",{p_enrollment_id:enrollmentId}));return getEnrollmentById(enrollmentId);}if(patch.endsAt){const old=await getEnrollmentById(enrollmentId);if(!old)throw Error("الاشتراك غير موجود.");const base=Math.max(Date.now(),old.endsAt?new Date(old.endsAt).getTime():0);const target=new Date(patch.endsAt).getTime();const days=Math.ceil((target-base)/86400000);if(!Number.isFinite(days)||days<1||days>365)throw Error("عدد أيام التمديد لازم يكون من 1 إلى 365.");await unwrap(requireSupabase().rpc("extend_enrollment",{p_enrollment_id:enrollmentId,p_days:days}));return getEnrollmentById(enrollmentId);}throw Error("تعديل الاشتراك غير مدعوم إلا بالمد أو الإنهاء عبر السيرفر");}
 
   const enrollment = enrollments.find((item) => String(item.id) === String(enrollmentId));
@@ -127,7 +135,7 @@ export async function updateEnrollment(enrollmentId, patch) {
   return { ...enrollment };
 }
 
-export async function deleteEnrollmentsByCourseId(courseId) {
+async function __deleteEnrollmentsByCourseId(courseId) {
   if(isBackendConfigured){return (await unwrap(requireSupabase().from("enrollments").delete().eq("course_id",courseId).select("id"))).length;}
 
   let count = 0;
@@ -140,6 +148,29 @@ export async function deleteEnrollmentsByCourseId(courseId) {
   }
 
   return count;
+}
+
+
+// Authorization is always checked by Supabase; this short cache is UI-only.
+export async function createEnrollment(...args) {
+  const result = await __createEnrollment(...args);
+  invalidateQueryPrefixes(["student:enrollments:", "master:dashboard:"]);
+  return result;
+}
+export async function deleteEnrollmentsByStudentId(...args) {
+  const result = await __deleteEnrollmentsByStudentId(...args);
+  invalidateQueryPrefixes(["student:enrollments:", "master:dashboard:"]);
+  return result;
+}
+export async function updateEnrollment(...args) {
+  const result = await __updateEnrollment(...args);
+  invalidateQueryPrefixes(["student:enrollments:", "master:dashboard:"]);
+  return result;
+}
+export async function deleteEnrollmentsByCourseId(...args) {
+  const result = await __deleteEnrollmentsByCourseId(...args);
+  invalidateQueryPrefixes(["student:enrollments:", "master:dashboard:"]);
+  return result;
 }
 
 function mapEnrollment(r){return {...camelize(r),planId:r.plan_key};}

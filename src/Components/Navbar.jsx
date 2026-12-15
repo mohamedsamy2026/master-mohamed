@@ -1,3 +1,4 @@
+import { notifyError } from "../lib/notifications";
 import { toArabicError } from "../utils/arabicErrors";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 
@@ -25,7 +26,7 @@ export default function Navbar() {
       setIsOpen(false);
       navigate("/", { replace: true });
     } catch (error) {
-      window.alert(toArabicError(error, "تعذّر تسجيل الخروج."));
+      notifyError(toArabicError(error, "تعذّر تسجيل الخروج."));
     } finally {
       setIsSigningOut(false);
     }

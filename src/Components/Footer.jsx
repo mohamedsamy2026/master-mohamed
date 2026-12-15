@@ -2,6 +2,8 @@
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 
 import MasterFooter from "../assets/Master/master no transparent.jpeg";
+import usePublicContacts from "../hooks/usePublicContacts";
+import { whatsappLink } from "../utils/contactLinks";
 
 import { Link, useLocation, useNavigate } from "react-router-dom";
 
@@ -21,6 +23,7 @@ export default function Footer() {
   // مهمه
   const location = useLocation();
   const navigate = useNavigate();
+  const contacts = usePublicContacts();
 
   const handleFooterLink = (href) => {
     if (location.pathname === "/") {
@@ -341,7 +344,8 @@ export default function Footer() {
               <div className="flex items-center gap-3">
                 {/* WhatsApp */}
                 <a
-                  href="https://wa.me/201006254308"
+                  href={whatsappLink(contacts.supportWhatsApp) || undefined}
+                  aria-disabled={!whatsappLink(contacts.supportWhatsApp)}
                   target="_blank"
                   rel="noopener noreferrer"
                   aria-label="واتساب"
@@ -370,7 +374,8 @@ export default function Footer() {
 
                 {/* Telegram */}
                 <a
-                  href="https://t.me/mohamed25721"
+                  href={contacts.telegramUrl || undefined}
+                  aria-disabled={!contacts.telegramUrl}
                   target="_blank"
                   rel="noopener noreferrer"
                   aria-label="تليجرام"
@@ -418,7 +423,8 @@ export default function Footer() {
               <div className="flex items-center gap-3">
                 {/* WhatsApp */}
                 <a
-                  href="https://wa.me/201115083459"
+                  href={whatsappLink(contacts.supportWhatsApp) || undefined}
+                  aria-disabled={!whatsappLink(contacts.supportWhatsApp)}
                   target="_blank"
                   rel="noopener noreferrer"
                   aria-label="واتساب"

@@ -28,6 +28,7 @@ import {
   softButtonClass,
 } from "../../Components/DashboardMaster/Shared/masterStyles";
 import useAsyncData from "../../hooks/useAsyncData";
+import useDebouncedValue from "../../hooks/useDebouncedValue";
 import { formatPrice } from "../../utils/formatters";
 import {
   deleteAllMasterBooks,
@@ -44,6 +45,7 @@ const PAGE_SIZE = 9;
 
 export default function MasterBooks() {
   const [search, setSearch] = useState("");
+  const debouncedSearch = useDebouncedValue(search);
   const [grade, setGrade] = useState("all");
   const [availability, setAvailability] = useState("all");
   const [page, setPage] = useState(1);
@@ -56,8 +58,8 @@ export default function MasterBooks() {
 
   const summaryState = useAsyncData(() => getMasterBooksSummary(), [refreshKey]);
   const { data, loading, error } = useAsyncData(
-    () => getMasterBooksPage({ search, grade, availability, page, pageSize: PAGE_SIZE }),
-    [search, grade, availability, page, refreshKey],
+    () => getMasterBooksPage({ search: debouncedSearch, grade, availability, page, pageSize: PAGE_SIZE }),
+    [debouncedSearch, grade, availability, page, refreshKey],
   );
 
   const summary = summaryState.data;
@@ -200,6 +202,8 @@ export default function MasterBooks() {
 
         {loading ? (
           <MasterEmptyState title="جاري تحميل الكتب..." />
+        ) : error && !data ? (
+          <MasterEmptyState title="تعذر تحميل البيانات" description={error} />
         ) : data?.rows.length ? (
           <>
             <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 xl:grid-cols-3">
@@ -210,7 +214,7 @@ export default function MasterBooks() {
                 >
                   <div className="w-32 shrink-0 bg-[#071321] sm:w-36">
                     {book.image && (
-                      <img src={book.image} alt="" className="h-full w-full object-cover" />
+                      <img src={book.image} alt="" loading="lazy" decoding="async" className="h-full w-full object-cover" />
                     )}
                   </div>
                   <div className="flex min-w-0 flex-1 flex-col p-4">

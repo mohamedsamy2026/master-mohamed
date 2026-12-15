@@ -1,27 +1,36 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { useAuth } from "../../context/authContextValue";
+import { studentFromProfile } from "../../utils/studentProfile";
+import { toArabicError } from "../../utils/arabicErrors";
+import PageLoadState from "../../Components/Shared/PageLoadState";
 
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 
 import { faBookOpen, faGraduationCap } from "@fortawesome/free-solid-svg-icons";
 
-import { getCurrentStudent } from "../../services/studentService";
+
 
 import { getBooksByStudentGrade } from "../../services/bookService";
 
 import { getBookPurchaseRequestsByStudentId } from "../../services/bookPurchaseService";
-import { getPurchasedBookIdsByStudentId,getBookPurchaseHistoryByStudentId } from "../../services/bookPurchasesService";
+import { getBookPurchaseHistoryByStudentId } from "../../services/bookPurchasesService";
 
 import DashboardBookCard from "../../Components/DashboardStudent/DashboardBookCard";
 import { getGradeLabel } from "../../utils/gradeUtils";
 
 export default function DashboardBooks() {
-  const [student, setStudent] = useState(null);
+  const { profile } = useAuth();
+  const student = useMemo(() => studentFromProfile(profile), [profile]);
+  const studentId = student?.id;
+  const studentGrade = student?.grade;
+  const [loadError, setLoadError] = useState("");
+  const [retryKey, setRetryKey] = useState(0);
 
   const [books, setBooks] = useState([]);
 
   const [purchaseRequests, setPurchaseRequests] = useState([]);
-  const [ownedBookIds, setOwnedBookIds] = useState([]);
   const [purchaseHistory,setPurchaseHistory]=useState([]);
+  const ownedBookIds = useMemo(() => purchaseHistory.map(item => item.bookId), [purchaseHistory]);
 
   const [isLoading, setIsLoading] = useState(true);
 
@@ -31,40 +40,23 @@ export default function DashboardBooks() {
     async function loadStudentBooks() {
       try {
         setIsLoading(true);
+        setLoadError("");
+        if (!studentId) throw new Error("تعذر قراءة بيانات الحساب.");
 
-        const currentStudent = await getCurrentStudent();
-
-        if (cancelled) return;
-
-        if (!currentStudent) {
-          setStudent(null);
-          setBooks([]);
-          setPurchaseRequests([]);
-          setPurchaseHistory([]);
-          return;
-        }
-
-        const [studentBooks, requests, ownedIds, history] = await Promise.all([
-          getBooksByStudentGrade(currentStudent.grade),
-          getBookPurchaseRequestsByStudentId(currentStudent.id),
-          getPurchasedBookIdsByStudentId(currentStudent.id),
-          getBookPurchaseHistoryByStudentId(currentStudent.id),
+        const [studentBooks, requests, history] = await Promise.all([
+          getBooksByStudentGrade(studentGrade),
+          getBookPurchaseRequestsByStudentId(studentId),
+          getBookPurchaseHistoryByStudentId(studentId),
         ]);
 
         if (cancelled) return;
 
-        setStudent(currentStudent);
         setBooks(studentBooks);
         setPurchaseRequests(requests);
-        setOwnedBookIds(ownedIds);
         setPurchaseHistory(history);
-      } catch {
+      } catch (error) {
         if (cancelled) return;
-
-        setStudent(null);
-        setBooks([]);
-        setPurchaseRequests([]);
-        setPurchaseHistory([]);
+        setLoadError(toArabicError(error, "تعذر تحميل الكتب. حاول مرة أخرى."));
       } finally {
         if (!cancelled) {
           setIsLoading(false);
@@ -77,7 +69,7 @@ export default function DashboardBooks() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [studentId, studentGrade, retryKey]);
 
   // A deleted book is no longer in the active catalogue, but its ownership
   // snapshot remains a permanent entry in the student's purchase history.
@@ -92,9 +84,8 @@ export default function DashboardBooks() {
     }
   });
 
-  if (isLoading) {
-    return null;
-  }
+  if (isLoading) return <PageLoadState loading label="جاري تحميل الكتب الخاصة بك..." className="pt-32" />;
+  if (loadError) return <PageLoadState error={loadError} onRetry={() => setRetryKey((value) => value + 1)} className="pt-32" />;
 
   return (
     <section className="relative overflow-hidden border-b border-white/10 bg-[#091726] pt-20 lg:pt-24">

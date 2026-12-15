@@ -29,6 +29,7 @@ import {
   softButtonClass,
 } from "../../Components/DashboardMaster/Shared/masterStyles";
 import useAsyncData from "../../hooks/useAsyncData";
+import useDebouncedValue from "../../hooks/useDebouncedValue";
 import { formatDate, formatDateTime, formatPrice } from "../../utils/formatters";
 import {
   approveMasterSubscriptionRequest,
@@ -51,6 +52,7 @@ export default function MasterSubscriptions() {
   const requestedId = searchParams.get("request");
   const tab = requestedId ? "requests" : selectedTab;
   const [search, setSearch] = useState("");
+  const debouncedSearch = useDebouncedValue(search);
   const [grade, setGrade] = useState("all");
   const [courseId, setCourseId] = useState("all");
   const [status, setStatus] = useState("all");
@@ -75,19 +77,19 @@ export default function MasterSubscriptions() {
   const isEnrollments = tab === "enrollments";
 
   const summaryState = useAsyncData(() => getMasterSubscriptionsSummary(), [refreshKey]);
-  const { data, loading, error } = useAsyncData(
+  const { data, loading, error, isFetching } = useAsyncData(
     () =>
       isEnrollments
-        ? getMasterEnrollmentsPage({ search, grade, courseId, status, page, pageSize: PAGE_SIZE })
+        ? getMasterEnrollmentsPage({ search: debouncedSearch, grade, courseId, status, page, pageSize: PAGE_SIZE })
         : getMasterSubscriptionRequestsPage({
-            search,
+            search: debouncedSearch,
             grade,
             courseId,
             status,
             page,
             pageSize: PAGE_SIZE,
           }),
-    [tab, search, grade, courseId, status, page, refreshKey],
+    [tab, debouncedSearch, grade, courseId, status, page, refreshKey],
   );
 
   const summary = summaryState.data;
@@ -298,8 +300,13 @@ export default function MasterSubscriptions() {
           </div>
         )}
 
+        {isFetching && !loading && (
+          <p role="status" className="mb-3 text-sm text-gold/80">جاري تحديث القائمة...</p>
+        )}
         {loading ? (
           <MasterEmptyState title="جاري التحميل..." />
+        ) : error && !data ? (
+          <MasterEmptyState title="تعذر تحميل البيانات" description={error} />
         ) : data?.rows.length ? (
           <div className="overflow-hidden rounded-2xl border border-white/10 bg-[#0c1a2b]">
             <ul className="divide-y divide-white/10">
@@ -445,6 +452,7 @@ export default function MasterSubscriptions() {
               ["المبلغ", formatPrice(details.amount)],
               ["وسيلة الدفع", details.paymentMethodName],
               ["رقم عملية التحويل", details.transactionId],
+              ["رقم الهاتف المحوّل منه", details.senderPhone || "غير مسجل (طلب قديم)"],
               ["تاريخ الطلب", formatDateTime(details.createdAt)],
               [
                 "تاريخ المراجعة",

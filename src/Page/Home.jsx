@@ -1,5 +1,7 @@
 // HooKs
 import { useEffect } from "react";
+import { useLocation } from "react-router-dom";
+import { scrollToPublicSection } from "../utils/publicSectionScroll";
 
 // COMPONENTS
 import Navbar from "../Components/Navbar";
@@ -12,24 +14,24 @@ import Footer from "../Components/Footer";
 
 export default function Home() {
 
+  const { hash } = useLocation();
   useEffect(() => {
-   
-
-    if (!window.location.hash) return;
-
-    const scrollToSection = () => {
-      const element = document.querySelector(window.location.hash);
-
-      if (element) {
-        element.scrollIntoView({
-          block: "start",
-        });
-      }
+    if (!hash || !scrollToPublicSection(hash, { behavior: "instant" })) return;
+    // Async sections above the anchor can move it after the first render.
+    // Stop correcting when the reader starts to navigate manually.
+    const layout = document.getElementById("root");
+    const observer = typeof ResizeObserver === "function" && layout
+      ? new ResizeObserver(() => scrollToPublicSection(hash, { behavior: "instant" })) : null;
+    if (observer) observer.observe(layout);
+    const stop = () => observer?.disconnect();
+    const timer = setTimeout(stop, 6000);
+    for (const type of ["wheel", "touchstart", "keydown", "pointerdown"]) window.addEventListener(type, stop, { once: true });
+    return () => {
+      stop();
+      clearTimeout(timer);
+      for (const type of ["wheel", "touchstart", "keydown", "pointerdown"]) window.removeEventListener(type, stop);
     };
-
-    setTimeout(scrollToSection, 70);
-
-  }, []);
+  }, [hash]);
 
   return (
     <div>

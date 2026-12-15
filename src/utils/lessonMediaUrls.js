@@ -46,9 +46,18 @@ export function getGoogleDriveFileId(input) {
   return id && DRIVE_ID.test(id) ? id : null;
 }
 
+export function getGoogleDriveFolderId(input) {
+  const url = parseHttpsUrl(input);
+  if (!url || !DRIVE_HOSTS.has(url.hostname)) return null;
+  const match = url.pathname.match(/^\/drive\/folders\/([A-Za-z0-9_-]+)\/?$/);
+  return match && DRIVE_ID.test(match[1]) ? match[1] : null;
+}
+
 export function normalizeGoogleDriveUrl(input) {
   if (!String(input ?? "").trim()) return "";
-  const id = getGoogleDriveFileId(input);
-  if (!id) throw new Error("ضع رابط ملف Google Drive صحيحًا (وليس رابط مجلد) يبدأ بـ https://");
-  return `https://drive.google.com/file/d/${id}/view`;
+  const fileId = getGoogleDriveFileId(input);
+  if (fileId) return `https://drive.google.com/file/d/${fileId}/view`;
+  const folderId = getGoogleDriveFolderId(input);
+  if (folderId) return `https://drive.google.com/drive/folders/${folderId}`;
+  throw new Error("ضع رابط ملف أو مجلد Google Drive صحيحًا، وليس رابط YouTube.");
 }
