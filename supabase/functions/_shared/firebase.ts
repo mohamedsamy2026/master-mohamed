@@ -76,7 +76,7 @@ export async function delDoc(path:string){
   }
 }
 
-type ChatPage = { reset: boolean; cursor: number; messages: FirestoreDocument[]; hasMore: boolean };
+type ChatPage = { reset: boolean; resetAt?: number; cursor: number; messages: FirestoreDocument[]; hasMore: boolean };
 
 function documentName(path: string) {
   return new URL(root()).pathname.replace(/^\/v1\//, '') + '/' + path;
@@ -147,7 +147,7 @@ async function removeChatDocuments(collection: string, paths: string[]) {
   ]);
 }
 
-export async function recentMessages(uid: string, cursor?: number | null): Promise<ChatPage> {
+export async function recentMessages(uid: string, cursor?: number | null, summary = false, keepChanges = false): Promise<ChatPage> {
   safeUid(uid);
   const collection = `chats/${uid}/messages`;
   // Read the sequence before the snapshot. Concurrent writes can then appear
@@ -157,11 +157,11 @@ export async function recentMessages(uid: string, cursor?: number | null): Promi
   const response = await fetch(`${root()}/chats/${uid}:runQuery`, {
     method: 'POST',
     headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ structuredQuery: messageQuery(cursor) }),
+    body: JSON.stringify({ structuredQuery: messageQuery(cursor, summary) }),
     signal: AbortSignal.timeout(12_000),
   });
   if (!response.ok) throw Error(`Firestore message query ${response.status}`);
-  const page = messagePage(await response.json(), cursor, start, parse);
+  const page = messagePage(await response.json(), cursor, start, parse, keepChanges);
   if (!('cursor' in page) || page.cursor == null) return recentMessages(uid);
   return { ...page, cursor: page.cursor, messages: page.messages ?? [], hasMore: page.hasMore ?? false };
 }

@@ -41,6 +41,10 @@ do $$ begin
     perform public.admin_lesson_access_summary();
     raise exception 'student saw administrative permissions';
   exception when insufficient_privilege then null; end;
+  begin
+    perform public.admin_unread_counts();
+    raise exception 'student read administrative badges';
+  exception when insufficient_privilege then null; end;
 end $$;
 
 -- Contract used by the previous browser. Fetch opens a session and returns
@@ -84,9 +88,11 @@ select public.final_fixture_assert((select sender_phone is null from public.book
 
 select set_config('request.jwt.claim.sub','10000000-0000-0000-0000-000000000099',true);
 select public.final_fixture_assert((select count(*)=2 from public.exam_attempts),'admin can view results');
+select public.final_fixture_assert((public.admin_unread_counts()->>'needsGrading')::int=1,'pending essay included in combined badges');
 select public.final_fixture_assert(public.save_essay_marks(
  (select id from public.exam_attempts where historical_exam_id='40000000-0000-0000-0000-000000000002'),
  '{"50000000-0000-0000-0000-000000000011":2}')='graded','admin completes essay grading');
+select public.final_fixture_assert((public.admin_unread_counts('books')->>'needsGrading')::int=0,'graded essay cleared from combined badges');
 select public.final_fixture_assert((select score=4 from public.exam_attempts where historical_exam_id='40000000-0000-0000-0000-000000000002'),'essay grade added to saved objective grade');
 select public.approve_book_request((select id from public.book_purchase_requests where transaction_id='final-book-new'));
 do $$ begin

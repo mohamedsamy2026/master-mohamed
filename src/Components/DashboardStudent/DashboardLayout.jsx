@@ -22,7 +22,7 @@ export default function DashboardLayout() {
           </Suspense>
         </main>
       </div>
-      <Chat key={profile?.id} />
+      {profile?.id && <Chat key={profile.id} studentId={profile.id} />}
 
       <Footer />
     </div>

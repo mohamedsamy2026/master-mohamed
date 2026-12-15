@@ -74,8 +74,11 @@ Deno.serve(browserHandler(async (req) => {
     if (action === 'list') {
       const cursor = input.cursor;
       if (cursor != null && !validCursor(cursor)) return corsResponse({ error: 'مؤشر المحادثة غير صالح.' }, 400);
-      const page = await recentMessages(uid, cursor as Parameters<typeof recentMessages>[1]);
-      return corsResponse({ ...page, messages: page.messages.map(publicMessage) });
+      const changes = cursor != null && input.changes === true;
+      const summary = changes && input.summary === true;
+      const page = await recentMessages(uid, cursor as Parameters<typeof recentMessages>[1], summary, changes);
+      return corsResponse({ ...page, messages: page.messages.map(summary
+        ? item => ({ id: item.id, senderRole: item.senderRole, revision: item.sequence }) : publicMessage) });
     }
 
     if (action === 'image') {

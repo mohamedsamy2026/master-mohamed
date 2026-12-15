@@ -2,6 +2,7 @@ import { getCachedQuery, invalidateQueryPrefixes } from "../lib/queryCache";
 import {isBackendConfigured,requireSupabase,unwrap} from "../lib/supabaseClient";
 import {camelize} from "../mappers/case";
 import { v4 as uuidv4 } from "uuid";
+import { ADMIN_RESULTS_CHANGED } from "./masterUnreadService";
 
 import results from "../data/results";
 
@@ -125,7 +126,12 @@ async function __submitExamAttempt({
 // خدمات لوحة المستر
 async function __updateResult(resultId, patch) {
   if(isBackendConfigured){
-    if(patch.essayScores){const supplied=Object.fromEntries(Object.entries(patch.essayScores).filter(([,v])=>v!==null&&v!==undefined));await unwrap(requireSupabase().rpc("save_essay_marks",{p_attempt_id:resultId,p_marks:supplied}));return getResultById(resultId);}
+    if (patch.essayScores) {
+      const supplied = Object.fromEntries(Object.entries(patch.essayScores).filter(([,value]) => value != null));
+      await unwrap(requireSupabase().rpc("save_essay_marks", { p_attempt_id: resultId, p_marks: supplied }));
+      window.dispatchEvent(new Event(ADMIN_RESULTS_CHANGED));
+      return getResultById(resultId);
+    }
     throw Error("النتيجة لا يمكن تعديلها مباشرة. استخدم التصحيح المقالي المحمي على السيرفر");
   }
   const result = results.find((item) => String(item.id) === String(resultId));

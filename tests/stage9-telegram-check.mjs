@@ -59,7 +59,7 @@ const root = new URL('../', import.meta.url);
 const source = readFileSync(new URL('supabase/functions/telegram-webhook/index.ts', root), 'utf8');
 const firebase = readFileSync(new URL('supabase/functions/_shared/firebase.ts', root), 'utf8');
 const config = readFileSync(new URL('supabase/config.toml', root), 'utf8');
-const client = readFileSync(new URL('src/Components/Chat.jsx', root), 'utf8');
+const sync = readFileSync(new URL('src/Components/Chat/useStudentChat.js', root), 'utf8');
 const setup = readFileSync(new URL('scripts/stage9-telegram-webhook.mjs', root), 'utf8');
 for (const [name, pattern, text] of [
   ['Webhook requires Telegram secret header', /X-Telegram-Bot-Api-Secret-Token/, source],
@@ -70,7 +70,7 @@ for (const [name, pattern, text] of [
   ['Commands support manual selection cancellation', /command === '\/cancel'/, source],
   ['Firebase provides create-only documents', /export async function createDoc/, firebase],
   ['Telegram webhook has function-scoped JWT bypass', /\[functions\.telegram-webhook\]\s*verify_jwt = false/, config],
-  ['Student chat refreshes messages after Telegram reply', /scheduleRefresh\(\)[\s\S]*?setTimeout\(\(\) => void refreshMessages\(\), delay\)/, client],
+  ['Student chat refreshes messages after Telegram reply', /setTimeout\(\(\) => void refresh\(\), delay\)[\s\S]*?await getMessages\(after,/, sync],
   ['Webhook registration enables callback and message updates', /allowed_updates: \['message', 'callback_query'\]/, setup],
 ]) {
   assert.match(text, pattern, name);

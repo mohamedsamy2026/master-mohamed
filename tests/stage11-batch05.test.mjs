@@ -99,17 +99,17 @@ test('exam result asset is optimized and thumbnail images are lazy', () => {
 });
 
 
-test('student chat polls actively without polling closed or hidden conversations', () => {
-  const chat = source('src/Components/Chat.jsx');
-  assert.match(chat, /if \(!isOpen\) return;/);
-  assert.match(chat, /recentActivity \? 3000 : 10000/);
+test('student chat shares one poller with slower metadata refreshes when closed and pauses when hidden', () => {
+  const chat = source('src/Components/Chat/useStudentChat.js');
+  assert.match(chat, /closedDelay = idle >= 180_000 \? 60_000 : 30_000/);
+  assert.match(chat, /openDelay = idle >= 180_000 \? 20_000 : idle >= 60_000 \? 10_000 : 3000/);
   assert.match(chat, /failures \? Math\.min\(60_000, 10_000/);
-  assert.match(chat, /document\.visibilityState !== 'visible'/);
+  assert.match(chat, /controller\.signal\.aborted \|\| running \|\| document\.visibilityState !== 'visible'/);
+  assert.match(chat, /!display && \(view !== 'latest' \|\| Boolean\(scan\)\)/);
   assert.match(chat, /clearTimeout\(timer\)/);
-  assert.match(chat, /window\.removeEventListener\('focus', onFocus\)/);
-  assert.match(chat, /dialog\?\.removeEventListener\('keydown', onChatActivity\)/);
-  assert.match(chat, /dialog\?\.removeEventListener\('pointerdown', onChatActivity\)/);
-  assert.doesNotMatch(chat, /setInterval\(refreshMessages/);
+  assert.match(chat, /controller\.abort\(\)/);
+  assert.match(chat, /window\.removeEventListener\('focus', onVisible\)/);
+  assert.doesNotMatch(chat, /setInterval\(/);
 });
 
 test('storage settings report unavailable data without substituting numeric estimates', () => {

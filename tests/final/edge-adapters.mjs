@@ -23,8 +23,9 @@ export async function listDocs(path) {
   const depth=path.split("/").length+1;
   return {items:[...state().docs].filter(([key])=>key.startsWith(path+"/")&&key.split("/").length===depth).map(([,v])=>v),nextPageToken:""};
 }
-export async function recentMessages(uid,cursor) {
+export async function recentMessages(uid,cursor,summary,keepChanges) {
   state().readOwners.push(uid);
+  (state().chatReads ??= []).push({ uid, cursor, summary, keepChanges });
   const {items}=await listDocs(`chats/${uid}/messages`);
   return {messages:items.filter(row=>cursor==null||row.sequence>cursor),cursor:state().sequence,reset:cursor==null,hasMore:false};
 }

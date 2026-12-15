@@ -41,13 +41,14 @@ export function getChatImage(messageId, revision) {
   });
 }
 
-export async function getMessages(cursor, signal) {
+export async function getMessages(cursor, signal, { changes = false, summary = false } = {}) {
   if (!isBackendConfigured) throw new Error('خدمة المحادثات غير مهيأة.');
-  const page = await api('list', cursor == null ? {} : { cursor }, signal);
+  const page = await api('list', cursor == null ? {} : { cursor, ...(changes ? { changes, summary } : {}) }, signal);
   if (!Number.isSafeInteger(page?.cursor) || page.cursor < 0 || !Array.isArray(page.messages) || typeof page.reset !== 'boolean') {
     throw new Error('تعذّر مزامنة المحادثة.');
   }
-  if (page.reset && cursor != null) clearChatImageCache();
+  if ((page.reset && cursor != null) || page.resetAt) clearChatImageCache();
+  if (summary) return page;
   return { ...page, messages: page.messages.map((item) => mapMessage({
     ...item,
     imageUrl: item.hasImage ? peekChatImage(imageKey(item)) : null,

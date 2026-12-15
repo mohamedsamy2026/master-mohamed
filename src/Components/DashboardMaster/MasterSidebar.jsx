@@ -4,7 +4,7 @@ import { signOut } from "../../services/authService";
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { NavLink, useNavigate, useLocation } from "react-router-dom";
-import { getAdminUnreadCounts } from "../../services/masterUnreadService";
+import { ADMIN_RESULTS_CHANGED, getAdminUnreadCounts } from "../../services/masterUnreadService";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import {
   faBars,
@@ -49,16 +49,19 @@ const navItems = [
     name: "النتائج",
     path: "/dashboard-master/results",
     icon: faChartLine,
+    badge: 'needsGrading',
   },
   {
     name: "الاشتراكات وطلبات الاشتراك",
     path: "/dashboard-master/subscriptions",
     icon: faCreditCard,
+    badge: 'subscriptions',
   },
   {
     name: "طلبات شراء الكتب",
     path: "/dashboard-master/book-requests",
     icon: faCartShopping,
+    badge: 'books',
   },
   {
     name: "الكتب والمذكرات",
@@ -81,19 +84,21 @@ export default function MasterSidebar() {
   const [isOpen, setIsOpen] = useState(false);
   const navigate = useNavigate();
   const { pathname } = useLocation();
-  const [unread, setUnread] = useState({ subscriptions: 0, books: 0 });
+  const [unread, setUnread] = useState({ subscriptions: 0, books: 0, needsGrading: 0 });
   const refreshUnread = useRef(null);
   useEffect(() => {
     let active = true;
     let running = false;
     let timer;
     let lastFetch = -Infinity;
+    let resultsChanged = false;
     const pendingSeen = new Set();
     async function refresh(kind) {
       if (kind) pendingSeen.add(kind);
       if (!active || running || document.visibilityState === 'hidden') return;
       clearTimeout(timer);
       const seen = pendingSeen.values().next().value;
+      resultsChanged = false;
       running = true;
       let successful = false;
       try {
@@ -106,28 +111,34 @@ export default function MasterSidebar() {
         running = false;
         lastFetch = performance.now();
         if (active && document.visibilityState === 'visible') {
-          timer = setTimeout(() => void refresh(), successful && pendingSeen.size ? 0 : 60_000);
+          timer = setTimeout(() => void refresh(), resultsChanged || (successful && pendingSeen.size) ? 0 : 60_000);
         }
       }
     }
     function onVisible() {
       if (document.visibilityState === 'hidden') clearTimeout(timer);
-      else if (performance.now() - lastFetch >= 10_000 || pendingSeen.size) void refresh();
+      else if (performance.now() - lastFetch >= 10_000 || pendingSeen.size || resultsChanged) void refresh();
       else if (!running) {
         clearTimeout(timer);
         timer = setTimeout(() => void refresh(), 60_000);
       }
     }
+    function onResultsChanged() {
+      resultsChanged = true;
+      void refresh();
+    }
     refreshUnread.current = refresh;
     // Give the initial route a chance to combine the read and seen marker.
     timer = setTimeout(() => void refresh(), 0);
     window.addEventListener('focus', onVisible);
+    window.addEventListener(ADMIN_RESULTS_CHANGED, onResultsChanged);
     document.addEventListener('visibilitychange', onVisible);
     return () => {
       active = false;
       refreshUnread.current = null;
       clearTimeout(timer);
       window.removeEventListener('focus', onVisible);
+      window.removeEventListener(ADMIN_RESULTS_CHANGED, onResultsChanged);
       document.removeEventListener('visibilitychange', onVisible);
     };
   }, []);
@@ -246,9 +257,9 @@ export default function MasterSidebar() {
                     </span>
 
                     <span className="min-w-0 flex-1 truncate">{item.name}</span>
-                    {!pathname.startsWith(item.path) && (item.path.endsWith('/book-requests') ? unread.books : item.path.endsWith('/subscriptions') ? unread.subscriptions : 0) > 0 && (
-                      <span aria-label="طلبات جديدة لم تُشاهد" className="inline-flex min-w-6 shrink-0 items-center justify-center rounded-full bg-red-500 px-1.5 py-0.5 text-xs font-black text-white">
-                        {item.path.endsWith('/book-requests') ? unread.books : unread.subscriptions}
+                    {unread[item.badge] > 0 && (item.badge === 'needsGrading' || !pathname.startsWith(item.path)) && (
+                      <span aria-label={item.badge === 'needsGrading' ? 'محاولات بانتظار التصحيح' : 'طلبات جديدة لم تُشاهد'} className="inline-flex min-w-6 shrink-0 items-center justify-center rounded-full bg-red-500 px-1.5 py-0.5 text-xs font-black text-white">
+                        {unread[item.badge]}
                       </span>
                     )}
                   </>

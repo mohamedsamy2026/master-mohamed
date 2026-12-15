@@ -4,7 +4,7 @@ export function validCursor(cursor) {
   return Number.isSafeInteger(cursor) && cursor >= 0;
 }
 
-export function messageQuery(cursor) {
+export function messageQuery(cursor, summary = false) {
   const delta = cursor != null;
   const direction = delta ? 'ASCENDING' : 'DESCENDING';
   const structuredQuery = {
@@ -16,22 +16,25 @@ export function messageQuery(cursor) {
     limit: delta ? CHAT_WINDOW + 1 : CHAT_WINDOW,
   };
   if (delta) structuredQuery.startAt = { values: [{ integerValue: String(cursor) }], before: false };
+  if (summary) structuredQuery.select = { fields: ['sequence', 'senderRole'].map(fieldPath => ({ fieldPath })) };
   return structuredQuery;
 }
 
-export function messagePage(rows, cursor, snapshotSequence, decode) {
+export function messagePage(rows, cursor, snapshotSequence, decode, keepChanges = false) {
   if (!Array.isArray(rows)) throw Error('Unexpected Firestore response');
   const hits = rows.flatMap(row => row.document ? [row.document] : []);
   const delta = cursor != null;
   const page = hits.slice(0, CHAT_WINDOW);
-  if (delta && page.some(doc => doc.name.endsWith('/' + RESET_DOCUMENT))) return { reset: true };
+  const reset = delta && page.find(doc => doc.name.endsWith('/' + RESET_DOCUMENT));
+  if (reset && !keepChanges) return { reset: true };
   const next = delta ? page.length ? Number(page.at(-1).fields?.sequence?.integerValue) : cursor : snapshotSequence;
   if (!validCursor(next) || (delta && page.length && next <= cursor)) throw Error('Missing Firestore query position');
   return {
     reset: !delta,
+    ...(reset ? { resetAt: Number(reset.fields?.sequence?.integerValue) } : {}),
     cursor: next,
     hasMore: delta && hits.length > CHAT_WINDOW,
-    messages: (delta ? page : page.reverse()).map(decode),
+    messages: (delta ? page : page.reverse()).filter(doc => doc !== reset).map(decode),
   };
 }
 

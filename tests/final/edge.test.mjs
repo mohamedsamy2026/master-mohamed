@@ -103,6 +103,18 @@ const call=(route,body,headers={})=>handlers[route](new Request("http://127.0.0.
   method:"POST",headers:{"Content-Type":"application/json",...headers},body:JSON.stringify(body),
 }));
 
+test("closed chat projects account-scoped activity without exposing message content",async()=>{
+  const state=setup();
+  state.sequence=2;
+  state.docs.set(`chats/${a}/messages/${mid}`,{id:mid,text:"fixture body",storagePath:"fixture image",senderRole:"master",sequence:2});
+  state.docs.set(`chats/${b}/messages/${mid}`,{id:mid,text:"other holder",senderRole:"master",sequence:2});
+  const response=await call("chat-api",{action:"list",cursor:1,changes:true,summary:true,uid:b},{Authorization:a});
+  assert.equal(response.status,200);
+  assert.deepEqual((await response.json()).messages,[{id:mid,senderRole:"master",revision:2}]);
+  assert.deepEqual(state.chatReads,[{uid:a,cursor:1,summary:true,keepChanges:true}]);
+  assert.equal((await call("chat-api",{action:"list",cursor:1,changes:true,summary:true},{Authorization:admin})).status,403);
+});
+
 test("chat endpoint authenticates, scopes lists, enforces origin and quota",async()=>{
   const state=setup();
   state.docs.set(`chats/${b}/messages/${mid}`,{id:mid,text:"other account",sequence:1});
