@@ -11,6 +11,8 @@ const root = fileURLToPath(new URL("../", import.meta.url));
 const fixture = name => readFile(join(root,"tests","final",name),"utf8");
 const migrations = join(root,"supabase","migrations");
 const oldBaseline = "202612150001";
+const paymentBaseline = "202612150011";
+const finalPaymentMigration = "202612150012_finalize_payment_security.sql";
 const localDaemon = process.platform==="win32" ? "npipe:////./pipe/docker_engine" : "unix:///var/run/docker.sock";
 const docker = (...args) => run("docker",["--host",localDaemon,...args]);
 const name = "alghazi-final-dev";
@@ -74,6 +76,79 @@ async function replay(dev,through) {
     await dev.sql(db,await readFile(join(migrations,file),"utf8"));
   }
   return db;
+}
+
+async function paymentFinalization(dev,db) {
+  const auditPath=join(root,"supabase","audit");
+  const [migration,audit,rollback]=await Promise.all([
+    readFile(join(migrations,finalPaymentMigration),"utf8"),
+    readFile(join(auditPath,"inspect_payment_finalization_readonly.sql"),"utf8"),
+    readFile(join(auditPath,"rollback_finalize_payment_security.sql"),"utf8"),
+  ]);
+  const inspect=async database=>{
+    const {stdout}=await dev.sql(database,audit);
+    return JSON.parse(stdout.split(/\r?\n/).find(line=>line.startsWith("{")));
+  };
+  await dev.sql(db,`begin; set local role authenticated;
+    select set_config('request.jwt.claim.sub','10000000-0000-0000-0000-000000000002',true);
+    select set_config('request.jwt.claim.role','authenticated',true);
+    select public.create_subscription_request('20000000-0000-0000-0000-000000000001','monthly','payment-old-sub','fixture');
+    select public.create_book_request('30000000-0000-0000-0000-000000000001','payment-old-book','fixture');
+    commit;`);
+  const before=await inspect(db);
+  if (!before.ready_to_apply||!before.procedures.every(row=>row.legacy_authenticated_execute)||
+      !before.sender_phone.every(row=>row.historical_nulls===1&&!row.validated)) throw Error("Invalid payment upgrade fixture.");
+
+  const dirty=dbName("invalid_payment");
+  await dev.create(dirty,db);
+  await dev.sql(dirty,`begin;
+    alter table public.book_purchase_requests drop constraint book_purchase_requests_sender_phone_format;
+    update public.book_purchase_requests set sender_phone='invalid' where transaction_id='payment-old-book';
+    alter table public.book_purchase_requests add constraint book_purchase_requests_sender_phone_format
+      check (sender_phone is null or sender_phone ~ '^01[0125][0-9]{8}$') not valid;
+    commit;`);
+  const blocked=await inspect(dirty);
+  if (blocked.ready_to_apply||!blocked.sender_phone.some(row=>row.invalid_non_nulls===1)) throw Error("Preflight missed a malformed old request.");
+  const rejected=await dev.exec(["psql","-X","-w",...dev.connection,"-v","ON_ERROR_STOP=1","-d",dirty],
+    {input:"\\set VERBOSITY verbose\n"+migration,tolerate:true});
+  const preserved=await inspect(dirty);
+  if (!rejected.code||!/23514/.test(rejected.stderr)||!preserved.procedures.every(row=>row.legacy_authenticated_execute)||
+      !preserved.sender_phone.every(row=>!row.validated)||!preserved.sender_phone.some(row=>row.invalid_non_nulls===1)) {
+    throw Error("Failed validation did not preserve the original permissions, constraints, or data.");
+  }
+  console.log("Invalid history blocks validation and rolls back the authorization changes.");
+
+  await dev.sql(db,migration);
+  await dev.sql(db,await fixture("payment-security.sql"));
+  console.log("Both legacy RPCs reject clients, both phone RPCs work, and historical NULLs survive validation.");
+
+  await dev.sql(db,rollback);
+  const recovered=await inspect(db);
+  if (!recovered.ready_to_apply||!recovered.sender_phone.every(row=>row.validated)||
+      !recovered.procedures.every(row=>row.legacy_authenticated_execute&&!row.legacy_anon_execute&&!row.legacy_public_execute)) {
+    throw Error("Emergency rollback did not restore exactly the authenticated entry points.");
+  }
+  console.log("The emergency rollback restores authenticated access only and keeps the checks validated.");
+}
+
+async function administrationConcurrency(dev,db) {
+  const student="10000000-0000-0000-0000-000000000002";
+  const book=`select public.admin_grant_book('${student}','30000000-0000-0000-0000-000000000001');`;
+  const course=`select public.admin_grant_course_enrollment('${student}','20000000-0000-0000-0000-000000000001','monthly');`;
+  for (const [statement, duplicate] of [[book,/book already owned/],[course,/active enrollment already exists/]]) {
+    const invoke=()=>dev.exec(["psql","-X","-w",...dev.connection,"-v","ON_ERROR_STOP=1","-d",db],{tolerate:true,
+      input:`begin; set local role authenticated;
+        select set_config('request.jwt.claim.sub','10000000-0000-0000-0000-000000000099',true);
+        ${statement} select pg_sleep(0.2); commit;`});
+    const replies=await Promise.all([invoke(),invoke()]);
+    if (replies.filter(result=>result.code===0).length!==1||!replies.some(result=>duplicate.test(result.stderr))) {
+      throw Error(`Concurrent grants were not deduplicated: ${replies.map(result=>result.stderr).join(" ")}`);
+    }
+  }
+  const {stdout}=await dev.sql(db,`select (select count(*)=2 from public.admin_access_events where student_id='${student}')
+    and not exists(select from public.notification_outbox);`);
+  if (stdout.trim()!=="t") throw Error("Concurrent grants did not record exactly two grants without notifications.");
+  console.log("Concurrent book and course grants each commit once, with one audit event per grant.");
 }
 
 export function summarize(log,expected) {
@@ -195,8 +270,8 @@ async function main([mode,...args]) {
     console.log(JSON.stringify(Object.fromEntries(names.map(key=>[key,found.get(key)??null])),null,2));
     return;
   }
-  if (!["legacy","integration","load","backup","exam-locks","audit","inventory-db","operational"].includes(mode)) {
-    console.log("Usage: node scripts/final-dev.mjs <inventory|legacy|integration|load|backup|exam-locks|audit|inventory-db|operational> [5,15,30,60,100] [p95-ms] [trials] [--pg-bin <absolute path>]");
+  if (!["legacy","integration","load","backup","exam-locks","audit","inventory-db","operational","payment","administration"].includes(mode)) {
+    console.log("Usage: node scripts/final-dev.mjs <inventory|legacy|integration|load|backup|exam-locks|audit|inventory-db|operational|payment|administration> [5,15,30,60,100] [p95-ms] [trials] [--pg-bin <absolute path>]");
     console.log("With --pg-bin, starts fresh loopback-only PostgreSQL clusters in the temp directory and stops them when the run finishes.");
     console.log("Without --pg-bin, use local labelled Docker container alghazi-final-dev with --network none and no bind mounts or published ports.");
     console.log("Docker backup also requires alghazi-final-restore with identical isolation and labels.");
@@ -227,7 +302,8 @@ async function main([mode,...args]) {
 }
 
 async function exercise(mode,dev,destination,loadSettings) {
-  const db=await replay(dev,mode==="legacy"?oldBaseline:undefined);
+  const through=mode==="legacy"?oldBaseline:["operational","payment"].includes(mode)?paymentBaseline:undefined;
+  const db=await replay(dev,through);
   if (mode==="inventory-db") {
     const sql=await readFile(join(root,"supabase","audit","inspect_deployment_readonly.sql"),"utf8");
     const {stdout}=await dev.sql(db,sql);
@@ -235,7 +311,14 @@ async function exercise(mode,dev,destination,loadSettings) {
     return;
   }
   await dev.sql(db,await fixture("seed.sql"));
-  if (mode==="operational") {
+  if (mode==="payment") await paymentFinalization(dev,db);
+  else if (mode==="administration") {
+    const {stderr}=await dev.sql(db,await fixture("administration.sql"));
+    for (const line of stderr.split(/\r?\n/)) if (line.includes("fixture measurement:")) console.log(line);
+    console.log("Administrative grants, revocation, book formats, Drive access and suspension passed.");
+    await administrationConcurrency(dev,db);
+  }
+  else if (mode==="operational") {
     await dev.sql(db,await fixture("operational-rpcs.sql"));
     const baselineSql=await readFile(join(root,"supabase","audit","verify_release_baseline_readonly.sql"),"utf8");
     const {stdout}=await dev.sql(db,baselineSql);

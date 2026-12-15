@@ -5,6 +5,14 @@ export function toArabicError(error, fallback = "حدث خطأ غير متوقع
   const code = String(error?.code || "").toLowerCase();
   const status = Number(error?.status || 0);
   const lower = message.toLowerCase();
+  if (code === 'user_banned' || lower.includes('account suspended')) return 'حساب الطالب موقوف مؤقتًا. تواصل مع الدعم.';
+  if (lower.includes('digital book access denied')) return 'التحميل متاح فقط لحساب يملك النسخة الإلكترونية.';
+  if (lower.includes('student grade mismatch')) return 'الصف الدراسي للطالب لا يطابق الصف المحدد لهذا المحتوى.';
+  if (lower.includes('active enrollment already exists')) return 'يوجد اشتراك نشط لهذا الكورس. استخدم تمديد الاشتراك الحالي.';
+  if (lower.includes('book already owned')) return 'الطالب يملك هذا الكتاب بالفعل.';
+  if (lower.includes('pending book request exists')) return 'يوجد طلب شراء معلّق لهذا الكتاب.';
+  if (lower.includes('invalid google drive file url')) return 'أدخل رابط ملف Google Drive صالحًا، مثل رابط عرض ملف.';
+  if (lower.includes('book format would remove acquired rights')) return 'نوع الكتاب الجديد يلغي حقوق ملكيات فعّالة أو طلبات معلّقة.';
   if (lower.includes("exam questions locked"))
     return "لا يمكن تغيير أسئلة هذا الاختبار لارتباطها بمحاولات أو نتائج محفوظة.";
   if (lower.includes("exam unavailable"))

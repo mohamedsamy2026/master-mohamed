@@ -37,7 +37,13 @@ export async function getBooksByStudentGrade(grade) {
 
 // خدمات لوحة المستر
 async function __createBook(data) {
-  if(isBackendConfigured){const row={title:data.title,description:data.description||"",grade_id:data.grade||null,category:data.category||null,price:Number(data.price||0),image_url:data.imageUrl||data.image||null,image_public_id:data.imagePublicId||null,availability:data.availability||"available"};return toBook(await unwrap(requireSupabase().from("books").insert(row).select().single()));}
+  if (isBackendConfigured) {
+    const row = { title: data.title, description: data.description || '', grade_id: data.grade || null,
+      category: data.category || null, price: Number(data.price || 0), image_url: data.imageUrl || data.image || null,
+      image_public_id: data.imagePublicId || null, availability: data.availability || 'available',
+      delivery_type: data.deliveryType || 'paper' };
+    return saveBookDelivery(null, row, data.driveUrl);
+  }
 
   const book = {
     id: `BOOK-${Math.floor(1000 + Math.random() * 9000)}-${uuidv4().slice(0, 4)}`,
@@ -51,7 +57,20 @@ async function __createBook(data) {
 }
 
 async function __updateBook(bookId, patch) {
-  if(isBackendConfigured){const old=await getBookById(bookId);const m={title:"title",description:"description",grade:"grade_id",category:"category",price:"price",image:"image_url",imageUrl:"image_url",imagePublicId:"image_public_id",availability:"availability"};const row=Object.fromEntries(Object.entries(patch).filter(([k])=>m[k]).map(([k,v])=>[m[k],v]));const saved=toBook(await unwrap(requireSupabase().from("books").update(row).eq("id",bookId).select().single()));if(old?.imagePublicId&&saved.imagePublicId!==old.imagePublicId){try{await deleteImage(old.imagePublicId);}catch(error){console.warn('تعذّر تنظيف صورة الكتاب القديمة بعد حفظ التعديل.',error?.message);}}return saved;}
+  if (isBackendConfigured) {
+    const old = await getBookById(bookId);
+    const fields = { title: 'title', description: 'description', grade: 'grade_id', category: 'category', price: 'price',
+      image: 'image_url', imageUrl: 'image_url', imagePublicId: 'image_public_id', availability: 'availability', deliveryType: 'delivery_type' };
+    const row = Object.fromEntries(Object.entries(patch).filter(([name]) => fields[name]).map(([name, value]) => [fields[name], value]));
+    const saved = Object.hasOwn(row, 'delivery_type') || Object.hasOwn(patch, 'driveUrl')
+      ? await saveBookDelivery(bookId, row, patch.driveUrl)
+      : toBook(await unwrap(requireSupabase().from('books').update(row).eq('id', bookId).select().single()));
+    if (old?.imagePublicId && saved.imagePublicId !== old.imagePublicId) {
+      try { await deleteImage(old.imagePublicId); }
+      catch (error) { console.warn('تعذّر تنظيف صورة الكتاب القديمة بعد حفظ التعديل.', error?.message); }
+    }
+    return saved;
+  }
 
   const book = books.find((item) => String(item.id) === String(bookId));
 
@@ -107,4 +126,13 @@ export async function deleteAllBooks(...args) {
   return result;
 }
 
-function toBook(b){return {...b,grade:b.grade_id,image:b.image_url,imagePublicId:b.image_public_id};}
+async function saveBookDelivery(id, row, driveUrl) {
+  const book = await unwrap(requireSupabase().rpc('save_book_delivery', { p_book_id: id, p_data: row, p_drive_url: driveUrl || null }));
+  return toBook(book);
+}
+
+export function getAdminBookDriveFile(bookId) {
+  return isBackendConfigured ? unwrap(requireSupabase().rpc('admin_book_drive_file', { p_book_id: bookId })) : null;
+}
+
+function toBook(b){return {...b,grade:b.grade_id,image:b.image_url,imagePublicId:b.image_public_id,deliveryType:b.delivery_type ?? 'paper'};}

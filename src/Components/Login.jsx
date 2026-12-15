@@ -1,5 +1,6 @@
 import { toArabicError } from "../utils/arabicErrors";
 import { signIn, currentProfile } from "../services/authService";
+import SuspendedAccount from './Auth/SuspendedAccount';
 // Hooks
 import { useState } from "react";
 
@@ -66,9 +67,11 @@ export default function Login() {
   const [formData, setFormData] = useState(INITIAL_FORM_DATA);
   const [errors, setErrors] = useState({});
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [suspended, setSuspended] = useState(false);
 
   const handleChange = (e) => {
     const { name, value } = e.target;
+    setSuspended(false);
 
     setFormData((prev) => ({
       ...prev,
@@ -98,16 +101,22 @@ export default function Login() {
     }
 
     setErrors({});
+    setSuspended(false);
     setIsSubmitting(true);
 
     try {
       await signIn(formData.identifier.trim(), formData.password);
       const profile = await currentProfile();
+      if (profile?.role === 'student' && Date.parse(profile.suspended_until ?? '') > Date.now()) {
+        setSuspended(true);
+        return;
+      }
       const destination = location.state?.from;
       const allowed = typeof destination==='string' && destination.startsWith('/') && !destination.startsWith('//') && (profile?.role==='admin'||!destination.startsWith('/dashboard-master'));
       navigate(allowed ? destination : profile?.role === 'admin' ? '/dashboard-master' : '/dashboard-student', { replace: true });
     } catch (error) {
-      setErrors({ password: toArabicError(error, "تعذّر تسجيل الدخول.") });
+      if (error?.code === 'user_banned') setSuspended(true);
+      else setErrors({ password: toArabicError(error, "تعذّر تسجيل الدخول.") });
     } finally {
       setIsSubmitting(false);
     }
@@ -263,6 +272,7 @@ export default function Login() {
                 )}
               </div>
 
+              {suspended && <SuspendedAccount />}
               {/* Login Button */}
               <button
                 type="submit"

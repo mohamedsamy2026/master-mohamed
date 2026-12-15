@@ -27,6 +27,7 @@ import {
 import useAsyncData from "../../hooks/useAsyncData";
 import useDebouncedValue from "../../hooks/useDebouncedValue";
 import { formatDate, formatDateTime, formatPrice } from "../../utils/formatters";
+import { revokeStudentBook } from '../../services/studentAccessService';
 import {
   approveMasterBookRequest,
   deleteAllMasterBookRequests,
@@ -42,6 +43,7 @@ const PAGE_SIZE = 15;
 const CONFIRM_TEXTS = {
   approve: ["قبول الطلب", "سيتم تسجيل الكتاب كمشترى للطالب ويظهر له «تم شراء الكتاب»."],
   reject: ["رفض الطلب", "سيتم رفض الطلب. الطالب يقدر يعيد طلب الشراء من صفحة الكتب."],
+  revoke: ['إلغاء ملكية الكتاب', 'يتوقف وصول الطالب إلى الكتاب من المنصة، ويظل طلب الشراء وسجل الدفع محفوظين.'],
   delete: ["حذف الطلب", "سيتم حذف الطلب نهائيًا. لو كان مقبولًا، حق الطالب في الكتاب يفضل كما هو."],
   "delete-all": [
     "حذف كل الطلبات",
@@ -63,6 +65,7 @@ export default function MasterBookRequests() {
   const [isBusy, setIsBusy] = useState(false);
   const [details, setDetails] = useState(null);
   const [confirmTarget, setConfirmTarget] = useState(null);
+  const [confirmError, setConfirmError] = useState('');
 
   useEffect(()=>{const id=searchParams.get('request');if(!id)return;getMasterBookRequestDetails(id).then(setDetails).catch(e=>setActionError(toArabicError(e)));},[searchParams]);
 
@@ -97,20 +100,23 @@ export default function MasterBookRequests() {
       reject: [() => rejectMasterBookRequest(row.id), "تم رفض الطلب."],
       delete: [() => deleteMasterBookRequest(row.id), "تم حذف الطلب."],
       "delete-all": [() => deleteAllMasterBookRequests(), "تم حذف كل الطلبات."],
+      revoke: [async () => {
+        if (!await revokeStudentBook(row.studentId, row.bookId, row.id)) throw Error('هذه الملكية لم تعد فعّالة.');
+      }, 'تم إلغاء الملكية مع حفظ طلب الشراء.'],
     };
     const [task, message] = tasks[kind];
 
     setIsBusy(true);
+    setConfirmError('');
 
     try {
       await task();
       setNotice(message);
       setConfirmTarget(null);
       setDetails(null);
-      setRefreshKey((value) => value + 1);
+      if (kind !== 'revoke') setRefreshKey((value) => value + 1);
     } catch (taskError) {
-      setActionError(toArabicError(taskError));
-      setConfirmTarget(null);
+      setConfirmError(toArabicError(taskError));
     } finally {
       setIsBusy(false);
     }
@@ -295,7 +301,7 @@ export default function MasterBookRequests() {
               ["رقم عملية التحويل", details.transactionId],
               ["رقم الهاتف المحوّل منه", details.senderPhone || "غير مسجل (طلب قديم)"],
               ["تاريخ الطلب", formatDateTime(details.createdAt)],
-              ["الطالب يملك الكتاب؟", details.studentOwnsBook ? "نعم" : "لا"],
+              ["ملكية فعّالة من هذا الطلب؟", details.activeFromRequest ? "نعم" : "لا"],
             ].map(([label, value]) => (
               <div key={label} className="rounded-xl bg-white/[0.03] px-4 py-3">
                 <dt className="text-xs font-extrabold text-white/40">{label}</dt>
@@ -304,6 +310,13 @@ export default function MasterBookRequests() {
             ))}
           </dl>
         )}
+        {details?.activeFromRequest && (
+          <button type="button" className={`${dangerButtonClass} mt-4`} onClick={() => {
+            setConfirmError('');
+            setConfirmTarget({ kind: 'revoke', row: details });
+            setDetails(null);
+          }}>إلغاء ملكية الكتاب</button>
+        )}
       </MasterModal>
 
       <MasterConfirmModal
@@ -311,10 +324,10 @@ export default function MasterBookRequests() {
         isDanger={confirmTarget ? confirmTarget.kind !== "approve" : false}
         isLoading={isBusy}
         title={confirmTitle}
-        message={confirmMessage}
+        message={<>{confirmMessage}{confirmError && <span role="alert" className="mt-2 block text-red-300">{confirmError}</span>}</>}
         confirmLabel="تأكيد"
         onConfirm={confirmAction}
-        onCancel={() => !isBusy && setConfirmTarget(null)}
+        onCancel={() => { if (!isBusy) { setConfirmTarget(null); setConfirmError(''); } }}
       />
     </div>
   );

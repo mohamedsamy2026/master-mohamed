@@ -103,7 +103,7 @@ async function __getMasterEnrollmentsPage({
     const rows = (server.rows || []).map((row) => ({
       ...row,
       gradeLabel: getGradeLabel(row.gradeId),
-      planLabel: getLabel(PLAN_LABELS, row.planId),
+      planLabel: `${getLabel(PLAN_LABELS, row.planId)}${row.grantSource === 'manual' ? ' · منح يدوي' : ''}`,
       daysLeft: row.status === "active" && row.endsAt
         ? Math.ceil((new Date(row.endsAt).getTime() - now) / DAY_MS) : null,
       statusLabel: getLabel(ENROLLMENT_STATUS_LABELS, row.status),
@@ -133,7 +133,7 @@ async function __getMasterEnrollmentsPage({
         gradeLabel: getGradeLabel(student?.grade),
         courseId: enrollment.courseId,
         courseTitle: course?.title ?? enrollment.courseTitle ?? UNKNOWN,
-        planLabel: getLabel(PLAN_LABELS, enrollment.planId),
+        planLabel: `${getLabel(PLAN_LABELS, enrollment.planId)}${enrollment.grantSource === 'manual' ? ' · منح يدوي' : ''}`,
         startsAt: enrollment.startsAt,
         endsAt: enrollment.endsAt,
         daysLeft: state === "active" ? daysLeft : null,

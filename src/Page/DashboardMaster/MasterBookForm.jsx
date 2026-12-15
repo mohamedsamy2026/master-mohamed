@@ -15,6 +15,7 @@ import {
 import useAsyncData from "../../hooks/useAsyncData";
 import useCatalogImage from "../../hooks/useCatalogImage";
 import { getMasterBookForm, saveMasterBook } from "../../services/masterBooksService";
+import { BOOK_DELIVERY_LABELS } from '../../utils/bookDelivery';
 
 export default function MasterBookForm() {
   const { bookId } = useParams();
@@ -99,6 +100,15 @@ export default function MasterBookForm() {
               value={form.description}
               onChange={update}
             />
+            <MasterField label="نوع الكتاب" name="deliveryType" as="select"
+              value={form.deliveryType} onChange={update}
+              options={Object.entries(BOOK_DELIVERY_LABELS).map(([value, label]) => ({ value, label }))} />
+            {form.deliveryType !== 'paper' && (
+              <>
+                <MasterField label="رابط ملف Google Drive" name="driveUrl" type="url" required value={form.driveUrl} onChange={update} />
+                <p className="text-sm leading-6 text-white/60">اضبط صلاحية القراءة والتنزيل للطلاب على Google Drive. يمكن مشاركة الملف أو الرابط خارج المنصة، وإلغاء الملكية يوقف الوصول إليه من المنصة.</p>
+              </>
+            )}
             <MasterImageField
               label="غلاف الكتاب"
               disabled={isSaving}

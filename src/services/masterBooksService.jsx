@@ -1,5 +1,6 @@
 import {isBackendConfigured,requireSupabase,unwrap} from "../lib/supabaseClient";
 import {
+  getAdminBookDriveFile,
   createBook,
   deleteAllBooks,
   deleteBook,
@@ -8,6 +9,7 @@ import {
   isBookAvailable,
   updateBook,
 } from "./bookService";
+import { BOOK_DELIVERY_LABELS, driveBookDestination, parseDriveBookLink } from '../utils/bookDelivery';
 import { getBookPurchases } from "./bookPurchasesService";
 import { deleteBookPurchaseRequestsByBookId, getBookPurchaseRequests } from "./bookPurchaseService";
 import { getGrades } from "./gradeService";
@@ -43,6 +45,7 @@ function buildRow(book, purchases, requests) {
     image: book.image,
     availability: state,
     availabilityLabel: getLabel(BOOK_AVAILABILITY_LABELS, state),
+    deliveryType: book.deliveryType ?? 'paper',
     buyersCount: purchases.filter((item) => String(item.bookId) === String(book.id)).length,
     requestsCount: requests.filter((item) => String(item.bookId) === String(book.id)).length,
   };
@@ -98,6 +101,17 @@ export async function getMasterBooksPage({
 }
 
 export async function getMasterBookPreview(bookId) {
+  if (isBackendConfigured) {
+    const db = requireSupabase();
+    const [book, owned, requests] = await Promise.all([
+      getBookById(bookId),
+      db.from('book_purchases').select('id', { count: 'exact', head: true }).eq('historical_book_id', bookId).is('revoked_at', null),
+      db.from('book_purchase_requests').select('id', { count: 'exact', head: true }).eq('book_id', bookId),
+    ]);
+    if (!book) throw Error('الكتاب غير موجود.');
+    if (owned.error || requests.error) throw owned.error ?? requests.error;
+    return { ...buildRow(book, [], []), buyersCount: owned.count, requestsCount: requests.count };
+  }
   const [book, purchases, requests] = await Promise.all([
     getBookById(bookId),
     getBookPurchases(),
@@ -122,6 +136,8 @@ export async function getMasterBookForm(bookId = null) {
         price: "",
         image: "",
         availability: "available",
+        deliveryType: 'paper',
+        driveUrl: '',
       },
     };
   }
@@ -140,6 +156,8 @@ export async function getMasterBookForm(bookId = null) {
       image: book.image ?? "",
       imagePublicId: book.imagePublicId ?? null,
       availability: isBookAvailable(book) ? "available" : "unavailable",
+      deliveryType: book.deliveryType || 'paper',
+      driveUrl: book.deliveryType && book.deliveryType !== 'paper' ? (await getAdminBookDriveFile(bookId)) ?? '' : '',
     },
   };
 }
@@ -148,6 +166,10 @@ export async function saveMasterBook(bookId, form) {
   const title = requireText(form.title, "اسم الكتاب مطلوب.");
   const gradeId = requireText(form.grade, "الصف الدراسي مطلوب.");
   const price = Number(form.price);
+  const deliveryType = form.deliveryType ?? 'paper';
+  if (!Object.hasOwn(BOOK_DELIVERY_LABELS, deliveryType)) throw Error('اختر نوع كتاب صالحًا.');
+  const driveFile = deliveryType === 'paper' ? null : parseDriveBookLink(form.driveUrl);
+  if (deliveryType !== 'paper' && !driveFile) throw Error('أدخل رابط ملف Google Drive صالحًا.');
 
   if (form.price === "" || !Number.isFinite(price) || price < 0 || price > 1000000)
     throw new Error("سعر الكتاب غير صحيح.");
@@ -164,6 +186,8 @@ export async function saveMasterBook(bookId, form) {
     image: form.image || "",
     imagePublicId: form.imagePublicId || null,
     availability: form.availability === "unavailable" ? "unavailable" : "available",
+    deliveryType,
+    driveUrl: driveFile ? driveBookDestination(driveFile, true) : '',
   };
 
   if (bookId) {

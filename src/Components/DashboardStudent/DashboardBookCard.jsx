@@ -10,6 +10,8 @@ import {
 
 import { Link } from "react-router-dom";
 import { getGradeLabel } from "../../utils/gradeUtils";
+import { BOOK_DELIVERY_LABELS } from '../../utils/bookDelivery';
+import BookDownload from '../Books/BookDownload';
 
 function formatPrice(price) {
   if (price === null || price === undefined) {
@@ -23,6 +25,8 @@ export default function DashboardBookCard({
   book,
   purchaseStatus = null,
   isUnavailable = false,
+  ownership = null,
+  onAccessDenied,
 }) {
   const isPending = purchaseStatus === "pending";
   const isApproved = purchaseStatus === "approved";
@@ -49,7 +53,7 @@ export default function DashboardBookCard({
       <div className="flex flex-1 flex-col p-6">
         <div className="mb-4 flex items-center gap-2 text-xs font-bold text-gold/75">
           <FontAwesomeIcon icon={faBookOpen} />
-          كتاب تعليمي
+          {BOOK_DELIVERY_LABELS[book.deliveryType] || BOOK_DELIVERY_LABELS.paper}
         </div>
 
         <h2 className="mb-4 min-h-[4rem] text-xl font-extrabold leading-8 text-warm-white transition-colors duration-300 group-hover:text-gold">
@@ -71,7 +75,7 @@ export default function DashboardBookCard({
         {isApproved ? (
           <div className="mt-auto flex w-full items-center justify-center gap-2 rounded-xl border border-emerald-400/20 bg-emerald-400/10 px-5 py-3.5 text-sm font-extrabold text-emerald-300">
             <FontAwesomeIcon icon={faCheck} />
-            تم شراء الكتاب
+            {ownership?.grantSource === 'manual' ? 'ممنوح لك من المستر' : 'تم شراء الكتاب'}
           </div>
         ) : isPending ? (
           <div className="mt-auto flex w-full items-center justify-center gap-2 rounded-xl border border-gold/20 bg-gold/10 px-5 py-3.5 text-sm font-extrabold text-gold">
@@ -98,6 +102,12 @@ export default function DashboardBookCard({
             <span>شراء الكتاب</span>
             <FontAwesomeIcon icon={faArrowLeft} />
           </Link>
+        )}
+        {ownership && ['digital','both'].includes(ownership.deliveryType) && ownership.currentBookId && (
+          <BookDownload bookId={ownership.currentBookId} onAccessDenied={onAccessDenied} />
+        )}
+        {ownership && ['paper','both'].includes(ownership.deliveryType ?? 'paper') && (
+          <p className="mt-2 text-xs text-white/55">نسخة ورقية — دليفري</p>
         )}
       </div>
     </article>

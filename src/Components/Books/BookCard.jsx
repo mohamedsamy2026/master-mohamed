@@ -36,7 +36,7 @@ export default function BookCard({ book }) {
       <div className="flex flex-1 flex-col p-6">
         <div className="mb-4 flex items-center gap-2">
           <span className="h-1.5 w-1.5 rounded-full bg-gold shadow-[0_0_10px_rgba(212,175,55,0.65)]" />
-          <span className="text-xs font-bold text-gold/75">كتاب تعليمي</span>
+          <span className="text-xs font-bold text-gold/75">{BOOK_DELIVERY_LABELS[book.deliveryType] ?? BOOK_DELIVERY_LABELS.paper}</span>
         </div>
 
         <h3 className="mb-4 min-h-[4rem] text-xl font-extrabold leading-8 text-warm-white transition-colors duration-300 group-hover:text-gold sm:text-2xl">
@@ -81,3 +81,4 @@ export default function BookCard({ book }) {
     </article>
   );
 }
+import { BOOK_DELIVERY_LABELS } from '../../utils/bookDelivery';

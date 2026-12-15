@@ -81,10 +81,8 @@ select public.final_fixture_assert(not exists(select from public.exam_attempts),
 select public.final_fixture_assert(not exists(select from public.subscription_requests where transaction_id='final-sub-new'),'student cannot read another request');
 select public.final_fixture_assert(public.student_lesson_context('20000000-0000-0000-0000-000000000001',
  '22000000-0000-0000-0000-000000000001')->'media'='null'::jsonb,'non-enrolled gets no media');
-select public.create_subscription_request('20000000-0000-0000-0000-000000000001','term','final-sub-old','fixture');
-select public.create_book_request('30000000-0000-0000-0000-000000000001','final-book-old','fixture');
-select public.final_fixture_assert((select sender_phone is null from public.subscription_requests where transaction_id='final-sub-old'),'legacy subscription remains usable');
-select public.final_fixture_assert((select sender_phone is null from public.book_purchase_requests where transaction_id='final-book-old'),'legacy book remains usable');
+select public.create_subscription_request_with_sender_phone('20000000-0000-0000-0000-000000000001','term','final-sub-other-student','fixture','01000000003');
+select public.create_book_request_with_sender_phone('30000000-0000-0000-0000-000000000001','final-book-other-student','fixture','01000000004');
 
 select set_config('request.jwt.claim.sub','10000000-0000-0000-0000-000000000099',true);
 select public.final_fixture_assert((select count(*)=2 from public.exam_attempts),'admin can view results');

@@ -125,10 +125,11 @@ async function __getMasterBookRequestsPage({
 export async function getMasterBookRequestDetails(requestId) {
   const request = await getBookPurchaseRequestById(requestId);
   if (!request) throw new Error("الطلب غير موجود.");
-  const [student, book, method] = await Promise.all([
+  const [student, book, method, activeFromRequest] = await Promise.all([
     getStudentById(request.studentId),
     request.bookId ? getBookById(request.bookId) : null,
     request.paymentMethodId ? getAnyPaymentMethodById(request.paymentMethodId) : null,
+    request.status === 'approved' ? hasBookPurchase(request.studentId, request.bookId, request.id) : false,
   ]);
   const lookups = {
     studentsById: new Map([[String(request.studentId), student]]),
@@ -139,7 +140,7 @@ export async function getMasterBookRequestDetails(requestId) {
   return {
     ...buildRow(request, lookups),
     bookPrice: book?.price ?? null,
-    studentOwnsBook: await hasBookPurchase(request.studentId, request.bookId),
+    activeFromRequest,
   };
 }
 

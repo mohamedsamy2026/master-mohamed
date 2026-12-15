@@ -28,7 +28,7 @@ globalThis.fetch=async (url,opts)=>{
     return Response.json({ok:false,error_code:429,parameters:{retry_after:120}},{status:429});
   return Response.json({ok:true,result:{message_id:42,chat:{id:801}}});
 };
-for (const route of ["chat-api","telegram-webhook","telegram-notify","delete-student"]) {
+for (const route of ["chat-api","telegram-webhook","telegram-notify","delete-student","student-account-status"]) {
   await import(`../../supabase/functions/${route}/index.ts`);
   handlers[route]=globalThis.lastFixtureHandler;
 }
@@ -68,7 +68,13 @@ function setup() {
   state.db={
     auth:{
       getUser:async token=>ok({user:state.tables.profiles.some(x=>x.id===token)?{id:token}:null}),
-      admin:{deleteUser:async id=>{state.deleted=id;return ok({});}},
+      admin:{deleteUser:async id=>{state.deleted=id;return ok({});},
+        updateUserById:async (id, attrs)=>{
+          (state.authUpdates ??= []).push([id,attrs]);
+          const profile=state.tables.profiles.find(row=>row.id===id);
+          profile.suspended_until=attrs.ban_duration==='none'?null:new Date(Date.now()+60_000).toISOString();
+          return ok({user:{id}});
+        }},
     },
     from:table=>memoryTable(state,table),
     async rpc(func,args) {
@@ -102,6 +108,18 @@ function setup() {
 const call=(route,body,headers={})=>handlers[route](new Request("http://127.0.0.1:59999/"+route,{
   method:"POST",headers:{"Content-Type":"application/json",...headers},body:JSON.stringify(body),
 }));
+
+test("student suspension requires a teacher, preserves teachers and uses the native Auth ban",async()=>{
+  const state=setup();
+  const change=(actor,studentId,suspended)=>call("student-account-status",{studentId,suspended},{Authorization:actor});
+  assert.equal((await change(a,b,true)).status,403);
+  assert.equal((await change(admin,admin,true)).status,404);
+  assert.equal((await change(admin,a,"true")).status,400);
+  assert.equal((await change(admin,a,true)).status,200);
+  assert.equal((await change(admin,a,true)).status,200);
+  assert.equal((await change(admin,a,false)).status,200);
+  assert.deepEqual(state.authUpdates,[[a,{ban_duration:"876000h"}],[a,{ban_duration:"none"}]]);
+});
 
 test("closed chat projects account-scoped activity without exposing message content",async()=>{
   const state=setup();

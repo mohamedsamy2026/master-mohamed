@@ -30,7 +30,7 @@ import {
 import { getLessonAccessByStudentId, deleteLessonAccessByStudentId } from "./lessonAccessService";
 import { getBooks } from "./bookService";
 import { getGrades } from "./gradeService";
-import { deleteBookPurchasesByStudentId } from "./bookPurchasesService";
+import { deleteBookPurchasesByStudentId, getBookPurchaseHistoryByStudentId } from "./bookPurchasesService";
 import { getLessonLabels } from "./lessonService";
 import { getGradeLabel } from "../utils/gradeUtils";
 import {
@@ -202,9 +202,10 @@ export async function getMasterStudentDetails(studentId) {
     bookRequests,
     lessonAccess,
     books,
+    ownedBooks,
   ] = await Promise.all([
     getStudentById(studentId),
-    getAllCourses(),
+    getAllCourses({ complete: true }),
     getExams(),
     getEnrollmentsByStudentId(studentId),
     getResultsByStudentId(studentId),
@@ -212,6 +213,7 @@ export async function getMasterStudentDetails(studentId) {
     getBookPurchaseRequestsByStudentId(studentId),
     getLessonAccessByStudentId(studentId),
     getBooks(),
+    getBookPurchaseHistoryByStudentId(studentId),
   ]);
 
   if (!student) return null;
@@ -219,22 +221,10 @@ export async function getMasterStudentDetails(studentId) {
   const coursesById = new Map(courses.map((item) => [String(item.id), item]));
   const examsById = new Map(exams.map((item) => [String(item.id), item]));
   const booksById = new Map(books.map((item) => [String(item.id), item]));
-  const studentEnrollments = enrollments;
   const lessonLabels = await getLessonLabels(lessonAccess.map(item=>item.lessonId));
   const lessonsById = new Map(lessonLabels.map(lesson=>[String(lesson.id),lesson]));
 
-  const enrollmentDetails = studentEnrollments.map((enrollment) => ({
-    id: enrollment.id,
-    courseTitle: coursesById.get(String(enrollment.courseId))?.title ?? UNKNOWN,
-    planLabel: getLabel(PLAN_LABELS, enrollment.planId),
-    status: isEnrollmentActive(enrollment) ? "active" : "inactive",
-    statusLabel: getLabel(
-      ENROLLMENT_STATUS_LABELS,
-      isEnrollmentActive(enrollment) ? "active" : "inactive",
-    ),
-    startsAt: enrollment.startsAt ?? null,
-    endsAt: enrollment.endsAt ?? null,
-  }));
+  const enrollmentDetails = mapStudentEnrollments(enrollments, coursesById);
 
   const resultDetails = [...results]
     .sort((a, b) => dateSortDescending(a.submittedAt, b.submittedAt))
@@ -290,13 +280,33 @@ export async function getMasterStudentDetails(studentId) {
   });
 
   return {
-    student: { ...student },
+    student: { ...student, isSuspended: Date.parse(student.suspendedUntil) > Date.now() },
+    ownedBooks,
+    grantBooks: books.filter(book => !book.grade || String(book.grade) === String(student.grade)),
+    grantCourses: courses.filter(course => !course.grade || String(course.grade) === String(student.grade)),
     gradeLabel: getGradeLabel(student.grade),
     enrollments: enrollmentDetails,
     results: resultDetails,
     requests: requestDetails,
     lessonAccess: lessonDetails,
   };
+}
+
+function mapStudentEnrollments(enrollments, coursesById) {
+  return enrollments.map(enrollment => {
+    const status = isEnrollmentActive(enrollment) ? 'active' : 'inactive';
+    return { id: enrollment.id, courseId: enrollment.courseId,
+      courseTitle: coursesById.get(String(enrollment.courseId))?.title ?? UNKNOWN,
+      planLabel: getLabel(PLAN_LABELS, enrollment.planId), grantSource: enrollment.grantSource,
+      status, statusLabel: getLabel(ENROLLMENT_STATUS_LABELS, status),
+      startsAt: enrollment.startsAt ?? null, endsAt: enrollment.endsAt ?? null };
+  });
+}
+
+export async function refreshMasterStudentEnrollments(studentId, current, options) {
+  const courses = new Map(current.map(row => [String(row.courseId), { title: row.courseTitle }]));
+  for (const option of options) courses.set(String(option.id), option);
+  return mapStudentEnrollments(await getEnrollmentsByStudentId(studentId), courses);
 }
 
 export async function updateMasterStudent(studentId, updates) {

@@ -1,5 +1,6 @@
 import { Navigate, useLocation } from "react-router-dom";
 import { useAuth } from "../../context/authContextValue";
+import SuspendedAccount from './SuspendedAccount';
 
 export default function ProtectedRoute({ children, admin = false }) {
   const { session, profile, loading, profileError, refreshProfile } = useAuth();
@@ -15,6 +16,14 @@ export default function ProtectedRoute({ children, admin = false }) {
           className="mt-4 rounded-lg bg-gold px-5 py-2 font-bold text-midnight">
           إعادة المحاولة
         </button>
+      </div>
+    );
+  }
+  if (profile.isSuspended) {
+    return (
+      <div dir="rtl" className="mx-auto max-w-lg space-y-4 px-5 py-20">
+        <SuspendedAccount />
+        <button type="button" className="font-bold text-gold underline" onClick={() => void refreshProfile()}>تحقق من حالة الحساب</button>
       </div>
     );
   }

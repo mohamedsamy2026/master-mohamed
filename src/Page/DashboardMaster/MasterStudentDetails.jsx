@@ -18,12 +18,15 @@ import MasterConfirmModal from "../../Components/DashboardMaster/Shared/MasterCo
 import MasterEmptyState from "../../Components/DashboardMaster/Shared/MasterEmptyState";
 import MasterPageHeader from "../../Components/DashboardMaster/Shared/MasterPageHeader";
 import MasterStatusBadge from "../../Components/DashboardMaster/Shared/MasterStatusBadge";
+import StudentAccessPanel from '../../Components/DashboardMaster/StudentAccessPanel';
 import {
   deleteMasterStudent,
   getMasterStudentDetails,
   getMasterStudentGradeOptions,
+  refreshMasterStudentEnrollments,
   updateMasterStudent,
 } from "../../services/masterStudentsService";
+import { getBookPurchaseHistoryByStudentId } from '../../services/bookPurchasesService';
 
 function formatDate(value) {
   if (!value) return "غير محدد";
@@ -120,7 +123,7 @@ export default function MasterStudentDetails() {
       const savedStudent = await updateMasterStudent(studentId, draft);
       setData((current) => ({
         ...current,
-        student: savedStudent,
+        student: { ...savedStudent, isSuspended: Date.parse(savedStudent.suspendedUntil) > Date.now() },
         gradeLabel:
           gradeOptions.find((item) => item.id === savedStudent.grade)?.label ?? current.gradeLabel,
       }));
@@ -188,6 +191,17 @@ export default function MasterStudentDetails() {
     );
 
   const { student } = data;
+  async function refreshAccess(kind) {
+    if (kind === 'course') {
+      const enrollments = await refreshMasterStudentEnrollments(studentId, data.enrollments, data.grantCourses);
+      setData(current => ({ ...current, enrollments }));
+    } else if (kind === 'book' || kind === 'revoke') {
+      const ownedBooks = await getBookPurchaseHistoryByStudentId(studentId);
+      setData(current => ({ ...current, ownedBooks }));
+    } else {
+      setData(current => ({ ...current, student: { ...current.student, isSuspended: kind === 'suspend' } }));
+    }
+  }
   const inputClass =
     "h-11 w-full rounded-xl border border-white/10 bg-[#091625] px-3 text-sm font-bold text-white outline-none focus:border-gold/40";
   const valueClass = "mt-2 text-sm font-bold text-white/75";
@@ -334,6 +348,9 @@ export default function MasterStudentDetails() {
           </form>
         </Section>
 
+        <StudentAccessPanel key={student.id} student={student} ownedBooks={data.ownedBooks} grantBooks={data.grantBooks}
+          grantCourses={data.grantCourses} onRefresh={refreshAccess} />
+
         <div className="mt-5 grid grid-cols-1 gap-5 xl:grid-cols-2">
           <Section title="الكورسات والاشتراكات" icon={faBookOpen} count={data.enrollments.length}>
             {data.enrollments.length ? (
@@ -346,7 +363,7 @@ export default function MasterStudentDetails() {
                     <div className="flex flex-wrap items-start justify-between gap-3">
                       <div>
                         <h3 className="text-sm font-black text-white">{item.courseTitle}</h3>
-                        <p className="mt-1 text-xs font-bold text-white/40">{item.planLabel}</p>
+                        <p className="mt-1 text-xs font-bold text-white/55">{item.planLabel}{item.grantSource === 'manual' ? ' · منح يدوي' : ''}</p>
                       </div>
                       <MasterStatusBadge status={item.status} label={item.statusLabel} />
                     </div>

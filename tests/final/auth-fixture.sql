@@ -10,7 +10,7 @@ begin
   if not exists(select from pg_roles where rolname='service_role') then create role service_role nologin bypassrls; end if;
 end $$;
 create schema auth;
-create table auth.users(id uuid primary key,email text,raw_user_meta_data jsonb not null default '{}'::jsonb);
+create table auth.users(id uuid primary key,email text,raw_user_meta_data jsonb not null default '{}'::jsonb,banned_until timestamptz);
 create function auth.uid() returns uuid language sql stable set search_path='' as $$
   select nullif(current_setting('request.jwt.claim.sub',true),'')::uuid
 $$;

@@ -432,7 +432,7 @@ function BookCheckout({ bookId, authLoading }) {
               <div className="p-7 sm:p-8">
                 <div className="mb-3 flex items-center gap-2 text-xs font-bold text-gold/80">
                   <FontAwesomeIcon icon={faBookOpen} />
-                  <span>{book.category}</span>
+                  <span>{BOOK_DELIVERY_LABELS[book.deliveryType] ?? BOOK_DELIVERY_LABELS.paper}</span>
                 </div>
 
                 <h1 className="mb-4 text-2xl font-extrabold leading-9 text-warm-white sm:text-3xl">
@@ -616,3 +616,4 @@ function BookCheckout({ bookId, authLoading }) {
     </div>
   );
 }
+import { BOOK_DELIVERY_LABELS } from '../utils/bookDelivery';

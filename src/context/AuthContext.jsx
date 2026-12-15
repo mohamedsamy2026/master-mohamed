@@ -15,10 +15,13 @@ export function AuthProvider({ children }) {
   const mounted = useRef(false);
   const lastUserId = useRef(undefined);
   const lastStatus = useRef("idle");
+  const lastProfileRead = useRef(0);
+  const sessionRef = useRef(null);
 
-  const loadSession = useCallback(async (nextSession, force = false) => {
+  const loadSession = useCallback(async (nextSession, force = false, silent = false) => {
     if (!mounted.current || !supabase) return null;
     const userId = nextSession?.user?.id ?? null;
+    sessionRef.current = nextSession;
     setSession(nextSession);
 
     // SIGNED_IN can be emitted several times for the same user. Only an
@@ -46,7 +49,7 @@ export function AuthProvider({ children }) {
     }
 
     lastStatus.current = "loading";
-    setLoading(true);
+    if (!silent) setLoading(true);
     try {
       const nextProfile = await loadProfileCached(
         userId,
@@ -59,12 +62,16 @@ export function AuthProvider({ children }) {
         { force },
       );
       if (mounted.current && currentRequest === requestId.current) {
-        setProfile(nextProfile);
+        setProfile(nextProfile && { ...nextProfile,
+          isSuspended: nextProfile.role === 'student' && Date.parse(nextProfile.suspended_until ?? '') > Date.now(),
+        });
         lastStatus.current = "success";
+        lastProfileRead.current = Date.now();
       }
       return nextProfile;
     } catch {
       if (mounted.current && currentRequest === requestId.current) {
+        if (silent) { lastStatus.current = "success"; return null; }
         // A failed request is not a sign-out. Keep the session and expose Retry.
         setProfile(null);
         setProfileError("تعذّر تحميل صلاحيات الحساب. تحقق من الاتصال ثم حاول مجددًا.");
@@ -106,6 +113,11 @@ export function AuthProvider({ children }) {
         if (active && mounted.current) void loadSession(nextSession, event === "USER_UPDATED");
       }, 0);
     });
+    function recheckOnFocus() {
+      if (document.visibilityState === 'visible' && sessionRef.current && lastStatus.current === 'success'
+        && Date.now() - lastProfileRead.current >= 60_000) void loadSession(sessionRef.current, true, true);
+    }
+    window.addEventListener('focus', recheckOnFocus);
 
     return () => {
       active = false;
@@ -113,6 +125,7 @@ export function AuthProvider({ children }) {
       lastUserId.current = undefined;
       lastStatus.current = "idle";
       requestId.current += 1;
+      window.removeEventListener('focus', recheckOnFocus);
       subscription.unsubscribe();
     };
   }, [loadSession]);

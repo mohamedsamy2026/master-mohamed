@@ -9,7 +9,7 @@ import bookPurchases from "../data/bookPurchases";
 // سجل ملكية الكتب: منفصل عن طلبات الشراء، فحذف الطلب ما بيلغيش حق الطالب في الكتاب.
 
 export async function getBookPurchases() {
-  if(isBackendConfigured){return (await unwrap(requireSupabase().from("book_purchases").select("*"))).map(camelize);}
+  if(isBackendConfigured){return (await unwrap(requireSupabase().from("book_purchases").select("*").is('revoked_at',null))).map(camelize);}
 
   return bookPurchases.map((purchase) => ({ ...purchase }));
 }
@@ -18,31 +18,40 @@ export async function getBookPurchases() {
 async function __getBookPurchaseHistoryByStudentId(studentId) {
   if (isBackendConfigured) {
     const rows = await readComplete(count => requireSupabase().from('book_purchases')
-      .select('id,historical_book_id,book_title,purchased_at', count ? { count: 'exact' } : {})
-      .eq('student_id', studentId).order('purchased_at', { ascending: false }).order('id'));
-    return rows.map(r=>({id:r.id,bookId:r.historical_book_id,title:r.book_title,purchasedAt:r.purchased_at}));
+      .select('id,book_id,historical_book_id,book_title,purchased_at,delivery_type,grant_source', count ? { count: 'exact' } : {})
+      .eq('student_id', studentId).is('revoked_at', null).order('purchased_at', { ascending: false }).order('id'));
+    return rows.map(r=>({id:r.id,bookId:r.historical_book_id,title:r.book_title,purchasedAt:r.purchased_at,
+      deliveryType:r.delivery_type,grantSource:r.grant_source,currentBookId:r.book_id}));
   }
   return bookPurchases.filter(p=>String(p.studentId)===String(studentId))
     .map(p=>({id:p.id,bookId:p.bookId,title:p.bookTitle||'كتاب تم شراؤه',purchasedAt:p.purchasedAt}));
 }
 
 async function __getPurchasedBookIdsByStudentId(studentId) {
-  if(isBackendConfigured){return (await unwrap(requireSupabase().from("book_purchases").select("historical_book_id").eq("student_id",studentId))).map(r=>r.historical_book_id);}
+  if(isBackendConfigured){return (await unwrap(requireSupabase().from("book_purchases").select("historical_book_id").eq("student_id",studentId).is('revoked_at',null))).map(r=>r.historical_book_id);}
 
   return bookPurchases
     .filter((purchase) => String(purchase.studentId) === String(studentId))
     .map((purchase) => String(purchase.bookId));
 }
 
-export async function hasBookPurchase(studentId, bookId) {
-  if(isBackendConfigured){const rows=await unwrap(requireSupabase().from("book_purchases").select("id").eq("student_id",studentId).eq("historical_book_id",bookId).limit(1));return rows.length>0;}
+export async function hasBookPurchase(studentId, bookId, requestId = null) {
+  if (!studentId || !bookId) return false;
+  if (isBackendConfigured) {
+    const query = requireSupabase().from('book_purchases').select('id').eq('student_id', studentId)
+      .eq('historical_book_id', bookId).is('revoked_at', null);
+    if (requestId) query.eq('request_id', requestId);
+    return (await unwrap(query.limit(1))).length > 0;
+  }
 
   return bookPurchases.some(
     (purchase) =>
       String(purchase.studentId) === String(studentId) &&
-      String(purchase.bookId) === String(bookId),
+      String(purchase.bookId) === String(bookId) && (!requestId || purchase.requestId === requestId),
   );
 }
+
+export const getOwnedBookFile = bookId => unwrap(requireSupabase().rpc('owned_book_download', { p_book_id: bookId }));
 
 async function __createBookPurchase({ studentId, bookId, requestId = null }) {
   if(isBackendConfigured){throw Error("ملكية الكتب تُنشأ فقط عن طريق قبول الطلب على السيرفر");}

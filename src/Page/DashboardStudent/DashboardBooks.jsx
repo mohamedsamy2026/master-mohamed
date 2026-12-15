@@ -16,7 +16,9 @@ import { getBookPurchaseRequestsByStudentId } from "../../services/bookPurchaseS
 import { getBookPurchaseHistoryByStudentId } from "../../services/bookPurchasesService";
 
 import DashboardBookCard from "../../Components/DashboardStudent/DashboardBookCard";
+import BookDownload from '../../Components/Books/BookDownload';
 import { getGradeLabel } from "../../utils/gradeUtils";
+import { invalidateQueryPrefixes } from '../../lib/queryCache';
 
 export default function DashboardBooks() {
   const { profile } = useAuth();
@@ -25,17 +27,26 @@ export default function DashboardBooks() {
   const studentGrade = student?.grade;
   const [loadError, setLoadError] = useState("");
   const [retryKey, setRetryKey] = useState(0);
+  const [downloadNotice, setDownloadNotice] = useState('');
 
   const [books, setBooks] = useState([]);
 
   const [purchaseRequests, setPurchaseRequests] = useState([]);
   const [purchaseHistory,setPurchaseHistory]=useState([]);
-  const ownedBookIds = useMemo(() => purchaseHistory.map(item => item.bookId), [purchaseHistory]);
+  const ownership = useMemo(() => new Map(purchaseHistory.map(item => [String(item.bookId), item])), [purchaseHistory]);
 
   const [isLoading, setIsLoading] = useState(true);
 
+  function refreshAfterDenied() {
+    invalidateQueryPrefixes([`student:book-history:${studentId}`, `student:owned-books:${studentId}`]);
+    setDownloadNotice('التحميل غير متاح لهذا الحساب حاليًا. تم التحقق من صلاحية الوصول.');
+    void getBookPurchaseHistoryByStudentId(studentId).then(setPurchaseHistory).catch(() => {});
+  }
+
   useEffect(() => {
     let cancelled = false;
+    let lastOwnershipLoad = Date.now();
+    let refreshingOwnership = true;
 
     async function loadStudentBooks() {
       try {
@@ -58,6 +69,8 @@ export default function DashboardBooks() {
         if (cancelled) return;
         setLoadError(toArabicError(error, "تعذر تحميل الكتب. حاول مرة أخرى."));
       } finally {
+        refreshingOwnership = false;
+        lastOwnershipLoad = Date.now();
         if (!cancelled) {
           setIsLoading(false);
         }
@@ -65,21 +78,33 @@ export default function DashboardBooks() {
     }
 
     loadStudentBooks();
+    async function refreshOwnership() {
+      if (!studentId || refreshingOwnership || document.visibilityState !== 'visible' || Date.now() - lastOwnershipLoad < 8000) return;
+      refreshingOwnership = true;
+      try {
+        const history = await getBookPurchaseHistoryByStudentId(studentId);
+        if (!cancelled) setPurchaseHistory(history);
+      } catch { /* Keep the visible list; each download still checks the server. */ }
+      finally { refreshingOwnership = false; lastOwnershipLoad = Date.now(); }
+    }
+    window.addEventListener('focus', refreshOwnership);
 
     return () => {
       cancelled = true;
+      window.removeEventListener('focus', refreshOwnership);
     };
   }, [studentId, studentGrade, retryKey]);
 
   // A deleted book is no longer in the active catalogue, but its ownership
   // snapshot remains a permanent entry in the student's purchase history.
-  const deletedBookHistory=purchaseHistory.filter(p=>!books.some(b=>String(b.id)===String(p.bookId)));
+  const catalogIds = new Set(books.map(book => String(book.id)));
+  const deletedBookHistory = purchaseHistory.filter(item => !catalogIds.has(String(item.bookId)));
   const purchaseStatusByBookId = new Map();
 
   purchaseRequests.forEach((request) => {
     const bookId = String(request.bookId);
 
-    if (!purchaseStatusByBookId.has(bookId)) {
+    if (request.status !== 'approved' && !purchaseStatusByBookId.has(bookId)) {
       purchaseStatusByBookId.set(bookId, request.status);
     }
   });
@@ -119,6 +144,7 @@ export default function DashboardBooks() {
           ) : null}
         </div>
 
+        {downloadNotice && <p role="status" className="mb-4 rounded-xl bg-white/5 p-3 text-sm text-white">{downloadNotice}</p>}
         {books.length > 0 ? (
           <>
             <div className="mb-8 rounded-2xl border border-gold/10 bg-[#0c1a2b] p-5">
@@ -144,8 +170,10 @@ export default function DashboardBooks() {
                 <DashboardBookCard
                   key={book.id}
                   book={book}
+                  ownership={ownership.get(String(book.id))}
+                  onAccessDenied={refreshAfterDenied}
                   purchaseStatus={
-                    ownedBookIds.includes(String(book.id))
+                    ownership.has(String(book.id))
                       ? "approved"
                       : (purchaseStatusByBookId.get(String(book.id)) ?? null)
                   }
@@ -173,12 +201,15 @@ export default function DashboardBooks() {
         {deletedBookHistory.length>0 && (
           <section className="mt-8 rounded-2xl border border-white/10 bg-[#0c1a2b] p-5" aria-label="سجل الكتب المحذوفة">
             <h2 className="mb-3 text-lg font-bold text-warm-white">سجل الكتب التي اشتريتها سابقًا</h2>
-            <p className="mb-4 text-sm text-white/60">الكتب التالية حُذفت من المكتبة، لكن سجل ملكيتك لها محفوظ. لم يعد محتواها متاحًا للفتح.</p>
+            <p className="mb-4 text-sm text-white/60">كتب تملكها خارج قائمة كتب الصف الحالية.</p>
             <ul className="space-y-3">
               {deletedBookHistory.map(entry=>(
-                <li key={entry.id} className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/10 bg-white/5 px-4 py-3">
+                <li key={entry.id} className="rounded-xl border border-white/10 bg-white/5 px-4 py-3">
                   <span className="font-semibold text-warm-white">{entry.title}</span>
-                  <span className="text-xs text-white/60">تم الشراء {entry.purchasedAt?new Date(entry.purchasedAt).toLocaleDateString('ar-EG'):''}</span>
+                  <span className="ms-2 text-xs text-white/60">{entry.grantSource === 'manual' ? 'ممنوح من المستر' : 'تم الشراء'}</span>
+                  {entry.currentBookId && ['digital','both'].includes(entry.deliveryType) && (
+                    <BookDownload bookId={entry.currentBookId} onAccessDenied={refreshAfterDenied} />
+                  )}
                 </li>
               ))}
             </ul>
