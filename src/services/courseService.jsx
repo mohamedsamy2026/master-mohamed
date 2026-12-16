@@ -1,114 +1,82 @@
 import { getCachedQuery, invalidateQueryPrefixes } from "../lib/queryCache";
 import { readComplete } from "../lib/completeRead";
-import { requireSupabase, unwrap, isBackendConfigured } from "../lib/supabaseClient";
+import { requireSupabase, unwrap } from "../lib/supabaseClient";
 import { camelize } from "../mappers/case";
-import { v4 as uuidv4 } from "uuid";
-import {deleteImage} from "./mediaService";
-
-import courses from "../data/courses";
-
-function isPublished(course) {
-  return course.published !== false;
-}
+import { deleteImage } from "./mediaService";
 
 // خدمات الطالب: المنشور فقط
 export async function getCourses() {
   return getCachedQuery("courses:published", async () => {
-    if (isBackendConfigured) return (await unwrap(requireSupabase().from("courses").select("*,course_plans(*)").eq("published",true).order("created_at",{ascending:false}))).map(toCourse);
-    return courses.filter(isPublished).map((course) => ({ ...course }));
+    const rows = await unwrap(requireSupabase().from("courses").select("*,course_plans(*)")
+      .eq("published", true).order("created_at", { ascending: false }));
+    return rows.map(toCourse);
   }, 45_000);
 }
 
 export async function getCourseById(courseId) {
   if (!courseId) return null;
   return getCachedQuery(`course:published:${courseId}`, async () => {
-    if (isBackendConfigured) {const rows=await unwrap(requireSupabase().from("courses").select("*,course_plans(*)").eq("id",courseId).eq("published",true));return rows.length?toCourse(rows[0]):null;}
-    const course = courses.find((item) => String(item.id) === String(courseId) && isPublished(item));
-    return course ? { ...course } : null;
+    const rows = await unwrap(requireSupabase().from("courses").select("*,course_plans(*)")
+      .eq("id", courseId).eq("published", true));
+    return rows.length ? toCourse(rows[0]) : null;
   }, 15_000);
 }
 
 // خدمات لوحة المستر: كل الكورسات سواء منشورة أو لا
 export async function getAllCourses({ complete = false } = {}) {
-  if (isBackendConfigured) {
-    const query = count => requireSupabase().from("courses")
-      .select("*,course_plans(*)", count ? { count: "exact" } : {})
-      .order("created_at", { ascending: false }).order("id");
-    return (complete ? await readComplete(query) : await unwrap(query(false))).map(toCourse);
-  }
-  return courses.map((course) => ({ ...course }));
+  const query = count => requireSupabase().from("courses")
+    .select("*,course_plans(*)", count ? { count: "exact" } : {})
+    .order("created_at", { ascending: false }).order("id");
+  return (complete ? await readComplete(query) : await unwrap(query(false))).map(toCourse);
 }
 
 export async function getAnyCourseById(courseId) {
-  if (isBackendConfigured) {const rows=await unwrap(requireSupabase().from("courses").select("*,course_plans(*)").eq("id",courseId));return rows.length?toCourse(rows[0]):null;}
-  const course = courses.find((item) => String(item.id) === String(courseId));
-
-  return course ? { ...course } : null;
+  const rows = await unwrap(requireSupabase().from("courses").select("*,course_plans(*)").eq("id", courseId));
+  return rows.length ? toCourse(rows[0]) : null;
 }
 
 async function __createCourse(data) {
-  if(isBackendConfigured){
-    const id=await unwrap(requireSupabase().rpc('save_course',{p_course_id:null,p_payload:{...data,image:data.imageUrl||data.image}}));
-    return getAnyCourseById(id);
-  }
-
-  const newCourse = {
-    id: `course-${uuidv4().slice(0, 8)}`,
-    published: false,
-    ...data,
-  };
-
-  courses.push(newCourse);
-
-  return { ...newCourse };
+  const id = await unwrap(requireSupabase().rpc('save_course', {
+    p_course_id: null, p_payload: { ...data, image: data.imageUrl || data.image },
+  }));
+  return getAnyCourseById(id);
 }
 
 async function __updateCourse(courseId, patch) {
-  if(isBackendConfigured){
-    const previous=await getAnyCourseById(courseId);
-    if(!previous)throw Error('الكورس غير موجود');
-    // This RPC saves both the course and its two prices atomically.
-    const payload={...previous,...patch,image:patch.imageUrl??patch.image??previous.image,
-      subscriptionPlans:patch.subscriptionPlans??previous.subscriptionPlans};
-    await unwrap(requireSupabase().rpc('save_course',{p_course_id:courseId,p_payload:payload}));
-    const saved=await getAnyCourseById(courseId);
-    if(previous.imagePublicId&&previous.imagePublicId!==saved.imagePublicId){try{await deleteImage(previous.imagePublicId);}catch(error){console.warn('تعذّر تنظيف صورة الكورس القديمة بعد حفظ التعديل.',error?.message);}}
-    return saved;
+  const previous = await getAnyCourseById(courseId);
+  if (!previous) throw Error('الكورس غير موجود');
+  // This RPC saves both the course and its two prices atomically.
+  const payload = { ...previous, ...patch, image: patch.imageUrl ?? patch.image ?? previous.image,
+    subscriptionPlans: patch.subscriptionPlans ?? previous.subscriptionPlans };
+  await unwrap(requireSupabase().rpc('save_course', { p_course_id: courseId, p_payload: payload }));
+  const saved = await getAnyCourseById(courseId);
+  if (previous.imagePublicId && previous.imagePublicId !== saved.imagePublicId) {
+    try { await deleteImage(previous.imagePublicId); }
+    catch (error) { console.warn('تعذّر تنظيف صورة الكورس القديمة بعد حفظ التعديل.', error?.message); }
   }
-
-  const course = courses.find((item) => String(item.id) === String(courseId));
-
-  if (!course) {
-    throw new Error("الكورس غير موجود.");
-  }
-
-  Object.assign(course, patch);
-
-  return { ...course };
+  return saved;
 }
 
 async function __deleteCourse(courseId) {
-  if(isBackendConfigured){const old=await getAnyCourseById(courseId);const done=(await unwrap(requireSupabase().from("courses").delete().eq("id",courseId).select("id"))).length>0;if(done&&old?.imagePublicId){try{await deleteImage(old.imagePublicId);}catch(error){console.warn('تعذّر تنظيف صورة الكورس المحذوف.',error?.message);}}return done;}
-
-  const index = courses.findIndex((item) => String(item.id) === String(courseId));
-
-  if (index === -1) return false;
-
-  courses.splice(index, 1);
-
-  return true;
+  const old = await getAnyCourseById(courseId);
+  const rows = await unwrap(requireSupabase().from("courses").delete().eq("id", courseId).select("id"));
+  if (rows.length && old?.imagePublicId) {
+    try { await deleteImage(old.imagePublicId); }
+    catch (error) { console.warn('تعذّر تنظيف صورة الكورس المحذوف.', error?.message); }
+  }
+  return rows.length > 0;
 }
 
 async function __deleteAllCourses() {
-  if(isBackendConfigured){const old=await getAllCourses();const rows=await unwrap(requireSupabase().from("courses").delete().not("id","is",null).select("id"));for(const c of old)if(c.imagePublicId){try{await deleteImage(c.imagePublicId);}catch(error){console.warn('تعذّر تنظيف صورة كورس محذوف.',error?.message);}}return rows.length;}
-
-  const count = courses.length;
-
-  courses.splice(0, courses.length);
-
-  return count;
+  const old = await getAllCourses();
+  const rows = await unwrap(requireSupabase().from("courses").delete().not("id", "is", null).select("id"));
+  for (const course of old) {
+    if (!course.imagePublicId) continue;
+    try { await deleteImage(course.imagePublicId); }
+    catch (error) { console.warn('تعذّر تنظيف صورة كورس محذوف.', error?.message); }
+  }
+  return rows.length;
 }
-
 
 // Invalidate catalogue after successful admin mutations; pending old reads cannot repopulate it.
 export async function createCourse(...args) {
