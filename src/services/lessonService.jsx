@@ -72,13 +72,13 @@ function cloneUnit(unit) {
 }
 
 export async function getAllUnitsByCourseId(courseId) {
-  if(isBackendConfigured){const rows=await unwrap(requireSupabase().from("units").select("*,lessons(*,lesson_media(*))").eq("course_id",courseId).order("position"));return rows.map(mapUnit);}
+  if(isBackendConfigured){const rows=await unwrap(requireSupabase().from("units").select("*,lessons(*,lesson_media(*))").eq("course_id",courseId).order("position").order("id"));return rows.map(mapUnit);}
 
   return lessons.filter((unit) => String(unit.courseId) === String(courseId)).map(cloneUnit);
 }
 
 export async function getAllUnits() {
-  if(isBackendConfigured){return (await unwrap(requireSupabase().from("units").select("*,lessons(*,lesson_media(*))").order("position"))).map(mapUnit);}
+  if(isBackendConfigured){return (await unwrap(requireSupabase().from("units").select("*,lessons(*,lesson_media(*))").order("position").order("id"))).map(mapUnit);}
 
   return lessons.map(cloneUnit);
 }
@@ -146,7 +146,7 @@ export async function deleteUnitsByCourseId(courseId) {
 
 // تحريك وحدة لأعلى/أسفل بين وحدات نفس الكورس
 export async function moveUnit(unitId, direction) {
-  if(isBackendConfigured){return movePosition("units",unitId,"course_id",direction);}
+  if(isBackendConfigured){return movePosition("units",unitId,direction);}
 
   const unit = findUnit(unitId);
 
@@ -227,7 +227,7 @@ export async function deleteLesson(lessonId) {
 }
 
 export async function moveLesson(lessonId, direction) {
-  if(isBackendConfigured){return movePosition("lessons",lessonId,"unit_id",direction);}
+  if(isBackendConfigured){return movePosition("lessons",lessonId,direction);}
 
   for (const unit of lessons) {
     const index = unit.lessons.findIndex((item) => String(item.id) === String(lessonId));
@@ -261,6 +261,8 @@ export async function getAllLessons() {
 }
 
 function mapLesson(r){const media=Array.isArray(r.lesson_media)?r.lesson_media[0]:r.lesson_media;return {...camelize(r),duration:r.duration_label,order:r.position,videoUrl:media?.video_url||null,materialUrl:media?.material_url||null,materialTitle:media?.material_title||null};}
-function mapUnit(r){return {...camelize(r),courseId:r.course_id,lessons:(r.lessons||[]).map(mapLesson).sort((a,b)=>a.order-b.order)};}
-async function movePosition(table,id,parent,direction){const db=requireSupabase();const current=await unwrap(db.from(table).select("*").eq("id",id).single());const rows=await unwrap(db.from(table).select("id,position").eq(parent,current[parent]).order("position"));const index=rows.findIndex(r=>r.id===id),other=rows[index+(direction==="up"?-1:1)];if(!other)return false;await unwrap(db.from(table).update({position:other.position}).eq("id",id));await unwrap(db.from(table).update({position:current.position}).eq("id",other.id));return true;}
+function mapUnit(r){return {...camelize(r),courseId:r.course_id,lessons:(r.lessons||[]).map(mapLesson).sort((a,b)=>a.order-b.order || String(a.id).localeCompare(String(b.id)))};}
+async function movePosition(table,id,direction) {
+  return unwrap(requireSupabase().rpc("move_content_item", { p_kind:table,p_id:id,p_direction:direction }));
+}
 export async function getLessonMedia(lessonId){if(isBackendConfigured){const rows=await unwrap(requireSupabase().rpc("get_lesson_media",{p_lesson_id:lessonId}));return rows[0]?{videoUrl:rows[0].video_url,materialUrl:rows[0].material_url,materialTitle:rows[0].material_title}:null;}const all=await getAllLessons();return all.find(l=>String(l.id)===String(lessonId))||null;}

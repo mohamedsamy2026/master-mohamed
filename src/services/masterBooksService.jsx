@@ -211,6 +211,11 @@ export async function setMasterBookAvailability(bookId, availability) {
 }
 
 export async function getMasterBookDeleteSummary(bookId) {
+  if (isBackendConfigured) {
+    const summary = await unwrap(requireSupabase().rpc("admin_delete_summary", { p_kind: "book", p_id: bookId }));
+    if (!summary?.title) throw new Error("العنصر غير موجود.");
+    return summary;
+  }
   const [book, purchases, requests] = await Promise.all([
     getBookById(bookId),
     getBookPurchases(),
@@ -227,6 +232,10 @@ export async function getMasterBookDeleteSummary(bookId) {
 }
 
 export async function getMasterBooksDeleteAllSummary() {
+  if (isBackendConfigured) {
+    const summary = await unwrap(requireSupabase().rpc("admin_delete_summary", { p_kind: "book", p_id: null }));
+    return summary;
+  }
   const [books, purchases, requests] = await Promise.all([
     getBooks(),
     getBookPurchases(),

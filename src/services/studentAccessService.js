@@ -16,10 +16,13 @@ export async function grantStudentBook(studentId, bookId) {
   refreshBooks(studentId);
 }
 
-export async function revokeStudentBook(studentId, bookId, requestId = null) {
-  const changed = await unwrap(requireOnline().rpc('admin_revoke_book', {
-    p_student_id: studentId, p_book_id: bookId, p_request_id: requestId,
-  }));
+export async function revokeStudentBook(studentId, bookId, requestId = null, version = null) {
+  if (!requestId && !version) throw Error('تعذّر تحديد نسخة الملكية. حدّث بيانات الطالب.');
+  const db = requireOnline();
+  const identity = { p_student_id:studentId, p_book_id:bookId };
+  const changed = await unwrap(requestId
+    ? db.rpc('admin_revoke_book', { ...identity, p_request_id:requestId })
+    : db.rpc('admin_revoke_book_version', { ...identity, p_version:version }));
   refreshBooks(studentId);
   return changed;
 }

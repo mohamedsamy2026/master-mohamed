@@ -2,6 +2,7 @@ import { getNewPasswordError } from '../../utils/passwordPolicy';
 import { getGradeLabel } from "../../utils/gradeUtils";
 import { GOVERNORATES, getGovernorateLabel } from "../../utils/governorates";
 import { toArabicError } from "../../utils/arabicErrors";
+import { studentContactEditError } from "../../utils/studentContactValidation";
 // COMPONENTS
 
 import DashboardEmptyState from "../../Components/DashboardStudent/EmptyState";
@@ -61,20 +62,16 @@ function DashboardProfileContent({ profile, refreshProfile }) {
     if (saving || !currentStudent) return;
     setSaveError("");
     setSaveMessage("");
-    const name = form.name.trim();
-    if (!name) { setSaveError("اسم الطالب مطلوب."); return; }
-    if (form.phone && !/^\+?[0-9]{8,15}$/.test(form.phone.trim())) {
-      setSaveError("رقم الهاتف يجب أن يحتوي على 8 إلى 15 رقمًا.");
-      return;
-    }
+    const normalized = { name: form.name.trim(), phone: form.phone.trim() || null,
+      guardianPhone: form.guardianPhone.trim() || null, governorate: form.governorate.trim() || null };
+    const changes = Object.fromEntries(Object.entries(normalized).map(([field, value]) => [
+      field, String(currentStudent[field] ?? "").trim() === String(value ?? "") ? currentStudent[field] : value,
+    ]));
+    const validation = studentContactEditError(changes, currentStudent);
+    if (validation) { setSaveError(validation); return; }
     setSaving(true);
     try {
-      await updateStudent(currentStudent.id, {
-        name,
-        phone: form.phone.trim() || null,
-        guardianPhone: form.guardianPhone.trim() || null,
-        governorate: form.governorate.trim() || null,
-      });
+      await updateStudent(currentStudent.id, changes);
       await refreshProfile();
       setEditing(false);
       setSaveMessage("تم حفظ بياناتك بنجاح.");

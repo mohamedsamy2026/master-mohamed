@@ -89,29 +89,35 @@ export default function MasterSettings() {
   );
 
   const [chatConfirm, setChatConfirm] = useState(null);
+  const [chatProgress, setChatProgress] = useState(null);
   const [isDeletingChat, setIsDeletingChat] = useState(false);
   const [notice, setNotice] = useState("");
   const [actionError, setActionError] = useState("");
 
   const askDeleteChats = async () => {
+    setActionError("");
     try {
       setChatConfirm(await getMasterChatSummary());
-    } catch (summaryError) {
-      setActionError(toArabicError(summaryError));
+    } catch {
+      setChatConfirm({ messagesCount: null });
     }
   };
 
   const confirmDeleteChats = async () => {
+    if (isDeletingChat) return;
     setIsDeletingChat(true);
+    setActionError("");
+    setChatProgress(null);
 
     try {
-      const result = await deleteAllMasterChatMessages();
+      const result = await deleteAllMasterChatMessages(setChatProgress);
 
-      setNotice(`تم حذف ${result.deletedMessages} رسالة.`);
+      setNotice(`تم حذف ${result.deletedMessages} رسالة.` +
+        (result.warnings ? ` تعذّر حذف ${result.warnings} نسخة من Telegram.` : ""));
       setChatConfirm(null);
       setRefreshKey((value) => value + 1);
     } catch (deleteError) {
-      setActionError(toArabicError(deleteError));
+      setActionError(`${toArabicError(deleteError)} أكّد الحذف مجددًا لاستكمال النطاق المحفوظ.`);
       setChatConfirm(null);
     } finally {
       setIsDeletingChat(false);
@@ -447,7 +453,9 @@ export default function MasterSettings() {
         title="حذف كل المحادثات"
         message={
           chatConfirm
-            ? `سيتم حذف ${chatConfirm.messagesCount} رسالة نهائيًا من كل محادثات الطلاب. لا يمكن التراجع.`
+            ? chatProgress && isDeletingChat
+              ? `حُذفت ${chatProgress.removed} رسالة حتى الآن.`
+              : `${chatConfirm.messagesCount == null ? "عدد الرسائل غير متاح حاليًا." : `عدد الرسائل عند العرض ${chatConfirm.messagesCount}.`} سيتم تثبيت النطاق عند التأكيد أو متابعة العملية المحفوظة. تبقى الرسائل الجديدة محفوظة.`
             : ""
         }
         confirmLabel="تأكيد الحذف"

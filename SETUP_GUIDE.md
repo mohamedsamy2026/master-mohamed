@@ -26,6 +26,16 @@ node scripts/final-dev.mjs administration --pg-bin 'F:\postgresql17\pgsql\bin'
 node scripts/final-dev.mjs backup --pg-bin 'F:\postgresql17\pgsql\bin'
 ```
 
+أوامر إعادة قياسات التحسينات. يستخدم اختبار Chrome مزودًا محاكى ويقصر الاتصال على الخادم المحلي. يمكن تمرير مسار Chrome إلى السكربت عند اختلاف مكان تثبيته.
+
+```powershell
+node scripts/final-dev.mjs exam-locks --pg-bin 'F:\postgresql17\pgsql\bin'
+node scripts/final-dev.mjs optimization-plans --pg-bin 'F:\postgresql17\pgsql\bin'
+node scripts/final-dev.mjs optimization-load 10,25,50,100,200 600 1 --pg-bin 'F:\postgresql17\pgsql\bin'
+node scripts/final-dev.mjs optimization-compare 10,25 --pg-bin 'F:\postgresql17\pgsql\bin'
+node tests/final/optimization-browser.mjs
+```
+
 ## إعداد الخدمات
 
 | الخدمة | نقاط التشغيل |
@@ -46,6 +56,8 @@ node scripts/final-dev.mjs backup --pg-bin 'F:\postgresql17\pgsql\bin'
 2. اختبر الترحيلات والوظائف والواجهة في DEV. عاين الترحيلات المعلّقة في المشروع المقصود باستخدام `supabase db push --remote --dry-run`. طبّق الترحيلات الجديدة المراجَعة فقط، بالترتيب، ثم انشر وظائف Edge المتغيرة، ثم ابنِ الواجهة بإعدادات الإنتاج وانشرها على Vercel.
 3. أعد فحوص الدخول واستعادة كلمة المرور، والدفع، وتسليم الامتحان وتصحيحه، والحذف، والشات والإشعارات بعد أي إصدار يؤثر عليها. راجع سجلات العامل والرسائل المتعثرة وواجهات قياس الخدمة.
 4. عند طارئ في الواجهة، استخدم Instant Rollback إلى إصدار Vercel المتوافق مع دوال الدفع والبيانات الحالية. تبقى ترحيلات Supabase منفصلة، وتعالج بتعديل لاحق مدروس يحفظ البيانات والعمليات اللاحقة ويُبقي استدعاء مسارات الدفع القديمة محجوبًا. [التراجع في Vercel](https://vercel.com/docs/instant-rollback)
+
+للنسخة المرشحة الحالية راجع [أوامر الإصدار وقائمة التحقق](AL_GHAZI_FINAL_OPTIMIZATION_REPORT_AR.md#طريقة-الإصدار-والتراجع). احفظ دفاتر منع التكرار ومعرّفات الدفعات أثناء التراجع، وافحص توافق عميل الشات مع Edge عند الرجوع إلى إصدار سابق.
 
 ## النسخ الاحتياطية والاستعادة
 

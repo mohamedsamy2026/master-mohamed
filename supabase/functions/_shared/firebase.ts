@@ -17,7 +17,7 @@ async function mintToken(){
  const pk=await crypto.subtle.importKey('pkcs8',decodePem(key),{name:'RSASSA-PKCS1-v1_5',hash:'SHA-256'},false,['sign']);
  const signature=b64url(new Uint8Array(await crypto.subtle.sign('RSASSA-PKCS1-v1_5',pk,te.encode(`${header}.${claim}`))));
  const body=new URLSearchParams({grant_type:'urn:ietf:params:oauth:grant-type:jwt-bearer',assertion:`${header}.${claim}.${signature}`});
- const resp=await fetch('https://oauth2.googleapis.com/token',{method:'POST',body});const data=await resp.json();if(!resp.ok)throw Error(`Firebase OAuth: ${data.error||resp.status}`);return data.access_token as string;
+ const resp=await fetch('https://oauth2.googleapis.com/token',{method:'POST',body,signal:AbortSignal.timeout(10_000)});const data=await resp.json();if(!resp.ok)throw Error(`Firebase OAuth: ${resp.status}`);return data.access_token as string;
 }
 export async function serviceToken(){
  if(tokenCache&&Date.now()<tokenCache.expires)return tokenCache.value;
@@ -39,6 +39,9 @@ function decode(value: any): any {
 }
 type FirestoreDocument={id:string;[key:string]:any};
 const parse=(d:any):FirestoreDocument=>({...Object.fromEntries(Object.entries(d.fields||{}).map(([k,v])=>[k,decode(v)])),id:String(d.name?.split('/').pop()||'')});
+const cleanupDocument = (doc: any) => ({
+  ...parse(doc), name: String(doc.name), createTime: String(doc.createTime), updateTime: String(doc.updateTime),
+});
 class FirestoreRequestError extends Error {
   constructor(public readonly status: number) { super(`Firestore HTTP ${status}`); }
 }
@@ -62,9 +65,9 @@ export async function createDoc(path:string,value:Record<string,unknown>){
  if(!documentId||!pieces.length)throw Error('Invalid Firestore document path');
  const u=new URL(`${root()}/${pieces.join('/')}`);u.searchParams.set('documentId',documentId);
  const token=await serviceToken();
- const res=await fetch(u,{method:'POST',headers:{Authorization:`Bearer ${token}`,'Content-Type':'application/json'},body:JSON.stringify({fields:fields(value)})});
+ const res=await fetch(u,{method:'POST',headers:{Authorization:`Bearer ${token}`,'Content-Type':'application/json'},body:JSON.stringify({fields:fields(value)}),signal:AbortSignal.timeout(12_000)});
  if(res.status===409)return null;
- if(!res.ok)throw Error(`Firebase create ${res.status}: ${(await res.text()).slice(0,200)}`);
+ if(!res.ok)throw Error(`Firebase create ${res.status}`);
  return parse(await res.json());
 }
 export async function delDoc(path:string){
@@ -227,6 +230,49 @@ export async function countChatMessages(uid:string) {
   const value=Number(rows.find((row: any)=>row.result?.aggregateFields?.total)?.result.aggregateFields.total.integerValue);
   if (!Number.isSafeInteger(value)||value<0) throw Error('chat count unavailable');
   return value;
+}
+
+export async function listBulkChatDocuments(cursor: string | null) {
+  const structuredQuery = {
+    from: [{ collectionId: 'messages', allDescendants: true }],
+    orderBy: [{ field: { fieldPath: '__name__' }, direction: 'ASCENDING' }],
+    select: { fields: [{ fieldPath: 'storagePath' }, { fieldPath: 'chatId' }] },
+    limit: 12,
+    ...(cursor ? { startAt: { values: [{ referenceValue: cursor }], before: false } } : {}),
+  };
+  const token = await serviceToken();
+  const res = await fetch(`${root()}:runQuery`, {
+    method: 'POST', headers: {Authorization: `Bearer ${token}`, 'Content-Type': 'application/json'},
+    body: JSON.stringify({ structuredQuery }), signal: AbortSignal.timeout(12_000),
+  });
+  if (!res.ok) throw new FirestoreRequestError(res.status);
+  const rows = await res.json();
+  return rows.filter((row: any) => row.document).map((row: any) => cleanupDocument(row.document));
+}
+
+export async function getBulkChatDocument(path: string) {
+  try { return cleanupDocument(await request(path)); }
+  catch (error) { if (missingDocument(error)) return null; throw error; }
+}
+
+export async function deleteDocumentVersion(path: string, updateTime: string) {
+  try { await request(`${path}?currentDocument.updateTime=${encodeURIComponent(updateTime)}`,'DELETE'); }
+  catch (error) {
+    if (missingDocument(error)) return;
+    if (error instanceof FirestoreRequestError && (error.status===409 || error.status===412)) {
+      const current = await getBulkChatDocument(path);
+      if (!current || current.updateTime!==updateTime) return;
+    }
+    throw error;
+  }
+}
+
+export async function deleteBulkChatMessage(path: string, updateTime: string) {
+  const collection = path.slice(0, path.lastIndexOf('/'));
+  await commitChatChange(collection, sequence => [
+    { delete: documentName(path), currentDocument: { updateTime } },
+    { update: { name: documentName(`${collection}/${RESET_DOCUMENT}`), fields: fields({ sequence }) } },
+  ]);
 }
 
 export async function removeStudentChatMetadata(uid: string) {

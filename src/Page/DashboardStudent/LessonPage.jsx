@@ -21,7 +21,7 @@ import { getCourseById } from "../../services/courseService";
 import { getUnitsByCourseId, getStudentLessonContext } from "../../services/lessonService";
 
 import { getExamsByCourseIds } from "../../services/examService";
-import { getResultsByStudentId } from "../../services/resultService";
+import { getStudentExamStates } from "../../services/resultService";
 import { getStudentExamAction } from "../../utils/studentExamPresentation";
 
 import { isStudentEnrolled } from "../../services/enrollmentService";
@@ -94,16 +94,17 @@ export default function LessonPage() {
           return;
         }
 
+        const courseExamRequest = getExamsByCourseIds([courseId]);
         const [currentUnits, courseExams, lessonContext, studentResults] =
           await Promise.all([
             getUnitsByCourseId(courseId),
-            getExamsByCourseIds([courseId]),
+            courseExamRequest,
             isBackendConfigured ? getStudentLessonContext(courseId, lessonId) : Promise.all([
               isStudentEnrolled(currentStudentId, courseId),
               hasLessonAccess(currentStudentId, courseId, lessonId),
             ]).then(([enrolled, granted]) => ({ enrolled, granted })),
             // If results cannot load, never claim this exam is unattempted.
-            getResultsByStudentId(currentStudentId).catch(() => null),
+            courseExamRequest.then(rows => getStudentExamStates(currentStudentId, rows.map(exam => exam.id))).catch(() => null),
           ]);
 
         if (cancelled) return;

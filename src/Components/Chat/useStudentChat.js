@@ -3,6 +3,7 @@ import { getMessages } from '../../services/chatService';
 import { toArabicError } from '../../utils/arabicErrors';
 import { mergeChatPage } from '../../utils/chatMessages';
 import { applyChatActivity, markChatMessagesRead, readChatReceipt, soundChatMessage } from '../../utils/chatUnread';
+import { CHAT_PAGE_DELAY, chatPollDelay, coordinateChatPoll } from '../../utils/chatPolling';
 
 function browserStorage() {
   try { return window.localStorage; } catch { return null; }
@@ -37,10 +38,12 @@ export function useStudentChat(studentId) {
     let view = 'closed';
     let requestedView = null;
     let snapshotHead = 0;
+    let displayReset = state.resetAt;
     let lastActivity = performance.now();
     let lastFetched = -Infinity;
     let timer;
     let running = false;
+    let requestController;
     let more = false;
     let failures = 0;
     let soundReady = false;
@@ -58,10 +61,8 @@ export function useStudentChat(studentId) {
       clearTimeout(timer);
       if (controller.signal.aborted || document.visibilityState !== 'visible') return;
       const idle = performance.now() - lastActivity;
-      const closedDelay = idle >= 180_000 ? 60_000 : 30_000;
-      const openDelay = idle >= 180_000 ? 20_000 : idle >= 60_000 ? 10_000 : 3000;
       const delay = failures ? Math.min(60_000, 10_000 * 2 ** (failures - 1))
-        : (requestedView || more) ? 300 : view === 'closed' ? closedDelay : openDelay;
+        : (requestedView || more) ? CHAT_PAGE_DELAY : chatPollDelay(view !== 'closed', idle);
       timer = setTimeout(() => void refresh(), delay);
     }
 
@@ -69,17 +70,29 @@ export function useStudentChat(studentId) {
       if (controller.signal.aborted || running || document.visibilityState !== 'visible') return;
       clearTimeout(timer);
       running = true;
+      const request = new AbortController();
+      requestController = request;
       const display = requestedView;
       const after = display ? display.after : scan?.cursor ?? state.cursor;
-      const summary = !display && (view !== 'latest' || Boolean(scan));
+      const summary = !display && (view !== 'latest' || Boolean(scan) || after !== cursor.current);
       try {
-        const page = await getMessages(after, AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]),
+        const fetchPage = () => getMessages(after, AbortSignal.any([controller.signal, request.signal, AbortSignal.timeout(15_000)]),
           { changes: after != null, summary });
-        if (controller.signal.aborted) return;
+        const page = display ? await fetchPage() : await coordinateChatPoll({
+          key: `${key}:poll`, storage, locks: navigator.locks,
+          interval: (scan || more) ? CHAT_PAGE_DELAY : chatPollDelay(view !== 'closed', performance.now() - lastActivity),
+        }, fetchPage);
+        if (!page) return;
+        if (controller.signal.aborted || request.signal.aborted) return;
         if (display) {
           if (requestedView === display) {
-            requestedView = null;
-            setMessages(mergeChatPage([], page));
+            requestedView = display.append && page.hasMore ? { after: page.cursor, append: true } : null;
+            if (display.append && (page.reset || page.resetAt > displayReset)) {
+              requestedView = { after: undefined };
+            } else {
+              setMessages(previous => mergeChatPage(display.append ? previous : [], page));
+              displayReset = Math.max(displayReset, page.resetAt ?? 0, state.resetAt);
+            }
             cursor.current = page.cursor;
             if (view === 'latest') {
               snapshotHead = page.cursor;
@@ -94,32 +107,58 @@ export function useStudentChat(studentId) {
           if (!more) soundReady = true;
           scan = next.scan;
           setReceipt(next.state);
-          if (!summary && view === 'latest' && !requestedView) {
-            if (page.resetAt || page.reset) requestedView = { after: undefined };
-            else {
-              cursor.current = Math.max(cursor.current ?? 0, page.cursor);
-              setMessages(previous => mergeChatPage(previous, page));
-            }
+          if (!summary && view === 'latest' && !requestedView && !page.reset && !(page.resetAt > displayReset)) {
+            cursor.current = Math.max(cursor.current ?? 0, page.cursor);
+            setMessages(previous => mergeChatPage(previous, page));
           }
+          updateDisplayedMessages(page.resetAt ?? next.state.resetAt, next.state.cursor);
         }
         setError('');
         failures = 0;
       } catch (problem) {
-        if (!controller.signal.aborted) {
+        if (!controller.signal.aborted && !request.signal.aborted) {
           if (view !== 'closed') setError(toArabicError(problem, 'تعذّر تحميل المحادثة. حاول مرة أخرى.'));
           failures++;
           setLoading(false);
         }
       } finally {
         running = false;
+        requestController = undefined;
         lastFetched = performance.now();
-        schedule();
+        if (request.signal.aborted && requestedView && document.visibilityState === 'visible') void refresh();
+        else schedule();
       }
     }
 
+    function updateDisplayedMessages(reset, revision) {
+      if (view !== 'latest' || requestedView || cursor.current == null) return;
+      if (reset > displayReset) requestedView = { after: undefined };
+      else if (revision > cursor.current) requestedView = { after: cursor.current, append: true };
+    }
+
+    function receiveReceipt(event) {
+      if (event.key === soundKey) {
+        muted = isMuted(soundKey);
+        setMuted(muted);
+      }
+      if (event.key !== key || !event.newValue) return;
+      const incoming = readChatReceipt(storage, key);
+      if (incoming.cursor < state.cursor || incoming.resetAt < state.resetAt) return;
+      state = incoming;
+      setUnread(state.unread);
+      updateDisplayedMessages(state.resetAt, state.cursor);
+      if (requestedView && !running && document.visibilityState === 'visible') void refresh();
+    }
+
     function onVisible() {
-      if (document.visibilityState === 'hidden') clearTimeout(timer);
-      else if (performance.now() - lastFetched >= 1500 || requestedView) void refresh();
+      if (document.visibilityState === 'hidden') {
+        clearTimeout(timer);
+        requestController?.abort();
+      }
+      else if (performance.now() - lastFetched >= 1500 || requestedView) {
+        lastActivity = performance.now();
+        void refresh();
+      }
       else if (!running) schedule();
     }
 
@@ -146,6 +185,7 @@ export function useStudentChat(studentId) {
           setError('');
           setMessages([]);
           cursor.current = null;
+          requestController?.abort();
           void refresh();
         } else if (!running) schedule();
       },
@@ -170,6 +210,7 @@ export function useStudentChat(studentId) {
     void refresh();
     document.addEventListener('visibilitychange', onVisible);
     window.addEventListener('focus', onVisible);
+    window.addEventListener('storage', receiveReceipt);
     window.addEventListener('pointerdown', unlockAudio, { passive: true });
     window.addEventListener('keydown', unlockAudio);
     return () => {
@@ -178,6 +219,7 @@ export function useStudentChat(studentId) {
       controls.current = null;
       document.removeEventListener('visibilitychange', onVisible);
       window.removeEventListener('focus', onVisible);
+      window.removeEventListener('storage', receiveReceipt);
       window.removeEventListener('pointerdown', unlockAudio);
       window.removeEventListener('keydown', unlockAudio);
       if (audio) void audio.close().catch(() => {});

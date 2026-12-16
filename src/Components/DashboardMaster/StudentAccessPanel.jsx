@@ -45,7 +45,9 @@ export default function StudentAccessPanel({ student, ownedBooks, grantBooks, gr
       if (kind === 'book') await grantStudentBook(student.id, selected);
       else if (kind === 'course') await grantStudentCourse(student.id, selected, plan);
       else if (kind === 'revoke') {
-        if (!await revokeStudentBook(student.id, selected)) throw Error('الملكية غير فعّالة حاليًا. حدّث بيانات الطالب.');
+        if (!await revokeStudentBook(student.id, selected, null, action.book?.ownershipVersion)) {
+          throw Error('الملكية تغيّرت. حدّث بيانات الطالب وراجعها قبل الإلغاء.');
+        }
       } else await setStudentSuspended(student.id, kind === 'suspend');
       setAction(null);
       setNotice('تم حفظ التغيير.');

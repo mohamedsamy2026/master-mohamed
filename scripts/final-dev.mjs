@@ -6,6 +6,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { connectNative } from "./final-dev-postgres.mjs";
 import { checkExamContention } from "../tests/final/exam-contention.mjs";
 import { checkDeploymentAudit } from "../tests/final/deployment-audit.mjs";
+import { checkBatch1Concurrency } from "../tests/final/batch1-concurrency.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const fixture = name => readFile(join(root,"tests","final",name),"utf8");
@@ -66,8 +67,8 @@ async function connect(container=name) {
 const dbName = suffix => `alghazi_dev_${stamp}_${suffix}`;
 const workFile = (dev,file) => dev.workspace ? join(dev.workspace,file) : `/tmp/${file}`;
 
-async function replay(dev,through) {
-  const db=dbName("schema");
+async function replay(dev,through,suffix="schema") {
+  const db=dbName(suffix);
   await dev.create(db);
   await dev.sql(db,await fixture("auth-fixture.sql"));
   for (const file of (await readdir(migrations)).filter(path=>/^\d{12}_.+\.sql$/.test(path)).sort()) {
@@ -159,19 +160,22 @@ export function summarize(log,expected) {
     p50Ms:pct(.5),p95Ms:pct(.95),p99Ms:pct(.99)};
 }
 
-function loadSeed(count) {
+function loadSeed(count, includeSessions=true) {
   return `
 insert into public.questions(id,exam_id,position,type,body,score) values
 ${loadQuestionIds.slice(1).map((id,i)=>`('${id}','${loadExam}',${i+1},'true-false','Synthetic load question',2)`).join(",\n")};
 insert into public.question_answers(question_id,correct_answer)
 select id,'true'::jsonb from public.questions where exam_id='${loadExam}' and position>0;
-insert into auth.users(id,email) select md5('ag-final-load-'||i)::uuid,'load-'||i||'@example.invalid' from generate_series(1,${count}) i;
+insert into auth.users(id,email,raw_user_meta_data)
+select md5('ag-final-load-'||i)::uuid,'load-'||i||'@example.invalid',
+  jsonb_build_object('name','Synthetic Load','phone','010'||lpad((5000+i)::text,8,'0'),'guardian_phone','011'||lpad((5000+i)::text,8,'0'))
+from generate_series(1,${count}) i;
 insert into public.enrollments(student_id,course_id,plan_key,ends_at)
 select md5('ag-final-load-'||i)::uuid,'20000000-0000-0000-0000-000000000001','monthly',now()+interval '1 day'
 from generate_series(1,${count}) i;
-insert into public.exam_sessions(exam_id,student_id,started_at,deadline_at)
+${includeSessions ? `insert into public.exam_sessions(exam_id,student_id,started_at,deadline_at)
 select '${loadExam}',md5('ag-final-load-'||i)::uuid,now(),now()+interval '1 hour'
-from generate_series(1,${count}) i;`;
+from generate_series(1,${count}) i;` : ""}`;
 }
 
 async function wave(dev,template,kind,count,trial,minimumSlo,reuseIdentity=false) {
@@ -213,8 +217,54 @@ async function wave(dev,template,kind,count,trial,minimumSlo,reuseIdentity=false
   const integrity=stored===expectedStored&&unique===expectedStored&&correct===expectedStored&&
     answersStored===expectedStored*loadQuestionIds.length;
   return {kind,count,trial,reuseIdentity,...observed,stored,unique,correct,answersStored,processExit:benchmark.code,
+    tps:Number(benchmark.stdout.match(/^tps = ([\d.]+)/m)?.[1])||null,
     databaseCounters:JSON.parse(counters),containerSamples:samples.length?samples:null,
     integrity,meetsSlo:benchmark.code===0&&observed.successful===count&&observed.p95Ms<=minimumSlo&&integrity};
+}
+
+async function optimizationWave(dev, template, flow, count, trial, slo) {
+  const db=dbName(`opt_${flow}_${count}_${trial}`);
+  await dev.create(db, template);
+  await dev.sql(db,loadSeed(count,false));
+  const essay="50000000-0000-0000-0000-000000000100";
+  if (flow==="exam") await dev.sql(db,`insert into public.questions(id,exam_id,type,body,score,position)
+    values('${essay}','${loadExam}','essay','Synthetic benchmark essay',2,100);`);
+  const answers=JSON.stringify({...Object.fromEntries(loadQuestionIds.map(id=>[id,true])),[essay]:"Synthetic answer"});
+  const prefix=workFile(dev,`ag_opt_${stamp}_${flow}_${count}_${trial}`);
+  await dev.writeText(prefix+".sql",(await fixture(`optimization-${flow}.pgbench`)).replaceAll("__ANSWERS__",answers));
+  let maxWaitMs=0;
+  let samples=0;
+  let pending;
+  const timer=setInterval(()=>{
+    if (pending) return;
+    pending=dev.sql(db,"select coalesce(max(extract(epoch from clock_timestamp()-waitstart)*1000),0) from pg_locks where not granted;")
+      .then(({stdout})=>{maxWaitMs=Math.max(maxWaitMs,Number(stdout.trim())||0); samples++;})
+      .catch(()=>{}).finally(()=>{pending=null;});
+  },75);
+  let benchmark;
+  try {
+    benchmark=await dev.exec(["pgbench","-n",...dev.connection,"-c",String(count),"-j",String(Math.min(count,8)),
+      "-t","1","-l","--log-prefix="+prefix,"-f",prefix+".sql",db],{tolerate:true});
+  } finally {
+    clearInterval(timer);
+    await pending;
+  }
+  const observed=summarize(await dev.readLogs(prefix),count);
+  const expected=flow==="exam" ? `select count(*)=${count} and count(distinct student_id)=${count}
+    and bool_and(status='graded' and score=total and total=${2*(loadQuestionIds.length+1)})
+    from public.exam_attempts where historical_exam_id='${loadExam}';`
+    : `select (select count(*)=${count} from public.subscription_requests where status='approved')
+      and (select count(*)=${count} from public.book_purchase_requests where status='approved')
+      and (select count(*)=${count} from public.book_purchases where grant_source='manual' and revoked_at is null)
+      and (select count(*)=${2*count} from public.approved_transfer_references);`;
+  const integrity=(await dev.sql(db,expected)).stdout.trim()==="t";
+  const deadlocks=Number((await dev.sql(db,"select deadlocks from pg_stat_database where datname=current_database();")).stdout.trim());
+  const tps=Number(benchmark.stdout.match(/^tps = ([\d.]+)/m)?.[1])||null;
+  const timeouts=benchmark.stderr.split(/\r?\n/).filter(line=>/due to (statement|lock) timeout/i.test(line)).length;
+  return {flow,count,trial,...observed,tps,maxObservedLockWaitMs:samples?maxWaitMs:null,lockSamples:samples,
+    deadlocks,timeouts,integrity,exitCode:benchmark.code,
+    meetsSlo:benchmark.code===0&&observed.successful===count&&observed.p95Ms<=slo&&integrity&&deadlocks===0,
+    ...(benchmark.stderr && benchmark.code!==0 ? {stderr:benchmark.stderr.trim().split(/\r?\n/).slice(0,4)} : {})};
 }
 
 async function backup(dev,db,restore) {
@@ -270,8 +320,8 @@ async function main([mode,...args]) {
     console.log(JSON.stringify(Object.fromEntries(names.map(key=>[key,found.get(key)??null])),null,2));
     return;
   }
-  if (!["legacy","integration","load","backup","exam-locks","audit","inventory-db","operational","payment","administration"].includes(mode)) {
-    console.log("Usage: node scripts/final-dev.mjs <inventory|legacy|integration|load|backup|exam-locks|audit|inventory-db|operational|payment|administration> [5,15,30,60,100] [p95-ms] [trials] [--pg-bin <absolute path>]");
+  if (!["legacy","integration","load","backup","exam-locks","audit","inventory-db","operational","payment","administration","optimization-plans","optimization-load","optimization-compare"].includes(mode)) {
+    console.log("Usage: node scripts/final-dev.mjs <inventory|legacy|integration|load|backup|exam-locks|audit|inventory-db|operational|payment|administration|optimization-plans|optimization-load|optimization-compare> [clients] [p95-ms] [trials] [--pg-bin <absolute path>]");
     console.log("With --pg-bin, starts fresh loopback-only PostgreSQL clusters in the temp directory and stops them when the run finishes.");
     console.log("Without --pg-bin, use local labelled Docker container alghazi-final-dev with --network none and no bind mounts or published ports.");
     console.log("Docker backup also requires alghazi-final-restore with identical isolation and labels.");
@@ -284,8 +334,9 @@ async function main([mode,...args]) {
     if (!pgBin || pgBin.startsWith("--")) throw Error("Pass the absolute PostgreSQL bin directory after --pg-bin.");
     args.splice(pgBinIndex,2);
   }
-  if (args.some(value=>value.startsWith("--")) || (mode!=="load" && args.length)) throw Error("Unexpected final DEV arguments.");
-  const loadSettings=mode==="load"?loadOptions(args):null;
+  const isLoad=["load","optimization-load","optimization-compare"].includes(mode);
+  if (args.some(value=>value.startsWith("--")) || (!isLoad && args.length)) throw Error("Unexpected final DEV arguments.");
+  const loadSettings=isLoad?loadOptions(args):null;
   const open=container=>pgBin?connectNative(pgBin,run):connect(container);
   const dev=await open();
   let destination;
@@ -311,7 +362,11 @@ async function exercise(mode,dev,destination,loadSettings) {
     return;
   }
   await dev.sql(db,await fixture("seed.sql"));
-  if (mode==="payment") await paymentFinalization(dev,db);
+  if (mode==="optimization-plans") {
+    const {stdout}=await dev.sql(db,await fixture("optimization-plans.sql"));
+    console.log(stdout);
+  }
+  else if (mode==="payment") await paymentFinalization(dev,db);
   else if (mode==="administration") {
     const {stderr}=await dev.sql(db,await fixture("administration.sql"));
     for (const line of stderr.split(/\r?\n/)) if (line.includes("fixture measurement:")) console.log(line);
@@ -334,6 +389,11 @@ async function exercise(mode,dev,destination,loadSettings) {
     console.log("Legacy RPC contract passed against the pre-timing schema.");
   } else if (mode==="integration") {
     await dev.sql(db,await fixture("database-integration.sql"));
+    await dev.sql(db,await fixture("batch1-reliability.sql"));
+    await dev.sql(db,await fixture("optimization-regressions.sql"));
+    console.log("Optimization regressions passed on the isolated PostgreSQL cluster.");
+    await checkBatch1Concurrency(dev,db);
+    console.log("Batch 1 regressions and concurrent exam, Telegram, transfer and bulk-deletion checks passed.");
     console.log("Database integration, RLS, and legacy RPC compatibility passed in the disposable schema.");
   } else if (mode==="audit") {
     const auditPath=join(root,"supabase","audit");
@@ -358,6 +418,31 @@ async function exercise(mode,dev,destination,loadSettings) {
   } else if (mode==="exam-locks") {
     await checkExamContention(dev,db);
   } else if (mode==="backup") await backup(dev,db,destination);
+  else if (mode==="optimization-load") {
+    const {levels,slo,trials}=loadSettings;
+    for (const flow of ["exam","commerce"]) for (const count of levels) {
+      let passed=true;
+      for (let trial=1;trial<=trials;trial++) {
+        const metrics=await optimizationWave(dev,db,flow,count,trial,slo);
+        console.log(JSON.stringify(metrics));
+        if (!metrics.integrity || metrics.deadlocks) throw Error("The load run stopped because data or lock integrity failed.");
+        passed&&=metrics.meetsSlo;
+      }
+      if (!passed) break;
+    }
+  }
+  else if (mode==="optimization-compare") {
+    const baseline=await replay(dev,"202612150020","comparison_baseline");
+    await dev.sql(baseline,await fixture("seed.sql"));
+    const {levels,slo,trials}=loadSettings;
+    for (const count of levels) for (let trial=1;trial<=trials;trial++) {
+      for (const [label,schema] of [["before",baseline],["after",db]]) {
+        const metrics=await wave(dev,schema,label,count,trial,slo);
+        console.log(JSON.stringify(metrics));
+        if (!metrics.integrity||metrics.databaseCounters.deadlocks) throw Error("The comparison failed an integrity check.");
+      }
+    }
+  }
   else {
     const {levels,slo,trials}=loadSettings;
     const output=[];

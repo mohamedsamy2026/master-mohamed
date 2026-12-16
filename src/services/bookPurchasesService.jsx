@@ -18,10 +18,10 @@ export async function getBookPurchases() {
 async function __getBookPurchaseHistoryByStudentId(studentId) {
   if (isBackendConfigured) {
     const rows = await readComplete(count => requireSupabase().from('book_purchases')
-      .select('id,book_id,historical_book_id,book_title,purchased_at,delivery_type,grant_source', count ? { count: 'exact' } : {})
+      .select('id,book_id,historical_book_id,book_title,purchased_at,delivery_type,grant_source,ownership_version', count ? { count: 'exact' } : {})
       .eq('student_id', studentId).is('revoked_at', null).order('purchased_at', { ascending: false }).order('id'));
     return rows.map(r=>({id:r.id,bookId:r.historical_book_id,title:r.book_title,purchasedAt:r.purchased_at,
-      deliveryType:r.delivery_type,grantSource:r.grant_source,currentBookId:r.book_id}));
+      deliveryType:r.delivery_type,grantSource:r.grant_source,currentBookId:r.book_id,ownershipVersion:r.ownership_version}));
   }
   return bookPurchases.filter(p=>String(p.studentId)===String(studentId))
     .map(p=>({id:p.id,bookId:p.bookId,title:p.bookTitle||'كتاب تم شراؤه',purchasedAt:p.purchasedAt}));

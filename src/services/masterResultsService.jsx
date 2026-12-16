@@ -1,4 +1,5 @@
 import {isBackendConfigured,requireSupabase,unwrap} from "../lib/supabaseClient";
+import { runAdminBulkCleanup } from "./adminBulkCleanup";
 import { adminOptions } from "./adminOptionsService";
 import { adminRpcPageResult, getAdminCachedRead } from "../lib/adminRpc";
 import {
@@ -11,7 +12,7 @@ import {
 import { getStudentById, getStudents } from "./studentService";
 import { getAllCourses } from "./courseService";
 import { getAnyExamById, getExams } from "./examService";
-import { getQuestionsByExamId } from "./questionService";
+import { getAdminReviewQuestions } from "./questionService";
 import { getGrades } from "./gradeService";
 import { getGradeLabel } from "../utils/gradeUtils";
 import { formatDateTime } from "../utils/formatters";
@@ -98,14 +99,8 @@ function applyFilters(rows, { search, studentId, courseId, examId, grade, status
 
 export async function getMasterResultsSummary() {
   if(isBackendConfigured){
-    const db=requireSupabase();
-    const count=async filter=>{const {count,error}=await filter(db.from('exam_attempts').select('id',{count:'exact',head:true}));if(error)throw error;return count||0;};
     const since=new Date();since.setHours(0,0,0,0);
-    const [total,needsGrading,graded,today]=await Promise.all([
-      count(q=>q),count(q=>q.eq('status','needs_review')),
-      count(q=>q.eq('status','graded')),count(q=>q.gte('submitted_at',since.toISOString()))
-    ]);
-    return {total,needsGrading,graded,today};
+    return unwrap(requireSupabase().rpc("admin_results_summary", { p_since: since.toISOString() }));
   }
   const results = await getResults();
 
@@ -257,14 +252,14 @@ export async function getMasterResultDetails(resultId, { page = 1, pageSize = 5 
     if (!result) throw new Error("النتيجة غير موجودة.");
     const [lookups, questions] = await Promise.all([
       isBackendConfigured ? loadResultReferences(result) : loadLookups(),
-      getQuestionsByExamId(result.examId),
+      getAdminReviewQuestions(result.examId),
     ]);
     return { result, lookups, questions };
   }, 20_000);
   const row = buildRow(result, lookups);
   const answers = result.answers ?? {};
   const essayScores = result.essayScores ?? {};
-  const hasAnswers = result.answers !== undefined;
+  const hasAnswers = isBackendConfigured ? Object.keys(answers).length > 0 : result.answers !== undefined;
 
   const questionRows = questions.map((question, index) => {
     const isEssay = question.type === "essay";
@@ -344,7 +339,7 @@ export async function saveMasterResultGrades(resultId, scores) {
 
   if (!result) throw new Error("النتيجة غير موجودة.");
 
-  const questions = await getQuestionsByExamId(result.examId);
+  const questions = await getAdminReviewQuestions(result.examId);
   const essayQuestions = questions.filter((question) => question.type === "essay");
   const essayIds = new Set(essayQuestions.map((item) => String(item.id)));
   // Supabase attempt_answers contains awarded_score for auto-graded questions too.
@@ -406,6 +401,7 @@ export async function deleteMasterResult(resultId) {
   return { ok: true };
 }
 
-export async function deleteAllMasterResults() {
+export async function deleteAllMasterResults(onProgress) {
+  if (isBackendConfigured) return { deletedResults: (await runAdminBulkCleanup("results", onProgress)).removed };
   return { deletedResults: await deleteAllResults() };
 }

@@ -173,7 +173,7 @@ export default function Chat({ studentId }) {
               <div className="flex items-end gap-2 rounded-xl border border-white/10 bg-white/[0.03] p-2 transition-colors focus-within:border-gold/30">
                 <input ref={fileRef} type="file" accept="image/png,image/jpeg,image/webp" className="hidden" onChange={handleImage} />
                 <button type="button" onClick={() => fileRef.current?.click()} disabled={sending || canRetrySend} aria-label="إرفاق صورة" className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-white/50 transition-colors hover:bg-gold/10 hover:text-gold disabled:opacity-40"><FontAwesomeIcon icon={faImage} /></button>
-                <textarea value={message} onChange={(event) => setMessage(event.target.value)} maxLength={4000} placeholder="اكتب سؤالك هنا..." rows={1} disabled={sending || canRetrySend}
+                <textarea value={message} onChange={(event) => setMessage(event.target.value)} placeholder="اكتب سؤالك هنا..." rows={1} disabled={sending || canRetrySend}
                   className="max-h-24 min-h-10 flex-1 resize-none bg-transparent px-1 py-2 text-sm leading-6 text-white outline-none placeholder:text-white/25 disabled:opacity-60" />
                 <button type="submit" aria-label={canRetrySend ? 'إعادة إرسال الرسالة' : 'إرسال الرسالة'} disabled={(!message.trim() && !canRetrySend) || sending}
                   className="flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-lg bg-gold text-midnight transition-colors hover:bg-gold-light disabled:cursor-not-allowed disabled:opacity-40"><FontAwesomeIcon icon={faPaperPlane} className="text-sm" /></button>
@@ -188,7 +188,7 @@ export default function Chat({ studentId }) {
               }}>تجاهل إعادة المحاولة</button>}
               {notice && <p role="status" className="mt-2 text-center text-xs text-amber-300">{notice}</p>}
               {sending && <p role="status" className="mt-2 text-center text-xs text-white/45">جاري إرسال الرسالة...</p>}
-              <p className="mt-2 text-center text-[10px] text-white/35">الصور تُضغط قبل إرسالها، وحد الحجم النهائي 500 كيلوبايت</p>
+              <p className="mt-2 text-center text-[10px] text-white/50">الحد 900 حرف مع الصورة و4000 للرسالة النصية. تُضغط الصور حتى 500 كيلوبايت.</p>
             </form>
           </div>
         </div>

@@ -4,6 +4,7 @@ const images = new Map();
 const pending = new Map();
 const MAX_IMAGES = 24;
 let generation = 0;
+export const chatImageCacheVersion = () => generation;
 
 export function clearChatImageCache() {
   generation += 1;
@@ -15,8 +16,9 @@ export function peekChatImage(id) {
   return images.get(id) ?? null;
 }
 
-export function rememberChatImage(id, url) {
-  if (typeof id !== "string" || !id || typeof url !== "string" || !url.startsWith("data:image/")) return;
+export function rememberChatImage(id, url, expectedGeneration = generation) {
+  if (expectedGeneration !== generation || typeof id !== "string" || !id ||
+      typeof url !== "string" || !url.startsWith("data:image/")) return;
   images.delete(id);
   images.set(id, url);
   while (images.size > MAX_IMAGES) images.delete(images.keys().next().value);

@@ -35,7 +35,8 @@ test('hosting security headers are additive and SPA rewrites remain intact', () 
   assert.equal(headers['X-Content-Type-Options'], 'nosniff');
   assert.equal(headers['Referrer-Policy'], 'strict-origin-when-cross-origin');
   assert.equal(headers['X-Frame-Options'], 'DENY');
-  assert.equal(headers['Content-Security-Policy'], "base-uri 'self'; object-src 'none'; frame-ancestors 'none'");
+  assert.match(headers['Content-Security-Policy'], /base-uri 'self'; object-src 'none'; frame-ancestors 'none'/);
+  assert.match(headers['Content-Security-Policy'], /script-src 'self'; frame-src https:\/\/www\.youtube\.com https:\/\/www\.youtube-nocookie\.com https:\/\/drive\.google\.com; form-action 'self'/);
   assert.match(headers['Content-Security-Policy-Report-Only'], /frame-src.+youtube.+drive\.google\.com/);
 });
 

@@ -67,6 +67,7 @@ function MasterResultsList() {
   const [actionError, setActionError] = useState("");
   const [deleteTarget, setDeleteTarget] = useState(null);
   const [isBusy, setIsBusy] = useState(false);
+  const [bulkProgress, setBulkProgress] = useState(null);
 
   const filters = { search: debouncedSearch, studentId, courseId, examId, grade, status };
 
@@ -101,14 +102,16 @@ function MasterResultsList() {
   };
 
   const confirmDelete = async () => {
+    if (!deleteTarget || isBusy) return;
     setIsBusy(true);
+    setBulkProgress(null);
 
     try {
       if (deleteTarget.result) {
         await deleteMasterResult(deleteTarget.result.id);
         setNotice("تم حذف النتيجة.");
       } else {
-        const result = await deleteAllMasterResults();
+        const result = await deleteAllMasterResults(setBulkProgress);
         setNotice(`تم حذف ${result.deletedResults} نتيجة.`);
       }
 
@@ -116,7 +119,8 @@ function MasterResultsList() {
       setPage(1);
       setRefreshKey((value) => value + 1);
     } catch (deleteError) {
-      setActionError(toArabicError(deleteError));
+      setActionError(deleteTarget.result ? toArabicError(deleteError)
+        : `${toArabicError(deleteError)} أكّد الحذف مجددًا لاستكمال النطاق المحفوظ.`);
       setDeleteTarget(null);
     } finally {
       setIsBusy(false);
@@ -290,7 +294,9 @@ function MasterResultsList() {
         message={
           deleteTarget?.result
             ? `سيتم حذف نتيجة ${deleteTarget.result.studentName} في "${deleteTarget.result.examTitle}". الطالب والامتحان يفضلوا كما هم، لكن الامتحان هيحسب إن الطالب لم يسلّمه.`
-            : "سيتم حذف كل نتائج الطلاب نهائيًا. الطلاب والامتحانات والأسئلة تفضل كما هي. لا يمكن التراجع."
+            : bulkProgress && isBusy
+              ? `حُذفت ${bulkProgress.removed} نتيجة من ${bulkProgress.total} ضمن النطاق المحفوظ.`
+              : "سيتم حذف النتائج الموجودة عند التأكيد أو استكمال عملية سابقة محفوظة. تبقى النتائج الجديدة محفوظة."
         }
         confirmLabel="تأكيد الحذف"
         onConfirm={confirmDelete}

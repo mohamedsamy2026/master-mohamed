@@ -24,10 +24,16 @@ import { getResultByExamId } from "../services/resultService";
 
 export default function ExamResult() {
   const { examId } = useParams();
+  const { session, profile } = useAuth();
+  if (isBackendConfigured && (!session?.user?.id || session.user.id !== profile?.id)) return null;
+  const studentId = profile?.id;
+  return <AccountExamResult key={JSON.stringify([studentId, examId])} studentId={studentId} examId={examId} />;
+}
+
+function AccountExamResult({ studentId, examId }) {
   const { state } = useLocation();
-  const { profile } = useAuth();
   const confirmed =
-    state?.confirmedExamId === examId && state.studentId === profile?.id;
+    state?.confirmedExamId === examId && state.studentId === studentId;
 
   const [exam, setExam] = useState(undefined);
   const [result, setResult] = useState(null);
@@ -36,19 +42,20 @@ export default function ExamResult() {
 
   useEffect(() => {
     let cancelled = false;
+    const request = new AbortController();
 
     async function loadExamResult() {
       setExam(undefined);
       setLoadError("");
       try {
-        const [currentStudent, currentExam] = await Promise.all([
-          getCurrentStudent(),
+        const [currentStudentId, currentExam] = await Promise.all([
+          isBackendConfigured ? studentId : getCurrentStudent().then(student => student?.id),
           getExamById(examId),
         ]);
 
         if (cancelled) return;
 
-        if (!currentStudent) {
+        if (!currentStudentId) {
           setResult(null);
           setExam(currentExam);
           return;
@@ -56,7 +63,8 @@ export default function ExamResult() {
 
         const studentResult = await getResultByExamId(
           examId,
-          currentStudent.id,
+          currentStudentId,
+          { signal: request.signal },
         );
 
         if (cancelled) return;
@@ -80,8 +88,9 @@ export default function ExamResult() {
 
     return () => {
       cancelled = true;
+      request.abort();
     };
-  }, [examId, retryKey]);
+  }, [examId, retryKey, studentId]);
 
   const [attempt] = useState(() => {
     try {

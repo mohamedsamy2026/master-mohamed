@@ -95,6 +95,6 @@ export async function getMasterChatSummary() {
   return { messagesCount: await getChatMessageCount() };
 }
 
-export async function deleteAllMasterChatMessages() {
-  return { deletedMessages: await deleteAllMessages() };
+export async function deleteAllMasterChatMessages(onProgress) {
+  return deleteAllMessages(onProgress);
 }

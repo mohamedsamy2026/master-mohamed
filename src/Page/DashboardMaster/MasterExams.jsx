@@ -120,8 +120,8 @@ export default function MasterExams() {
   const deleteMessage = !deleteTarget
     ? ""
     : deleteTarget.exam
-      ? `سيتم حذف الامتحان "${deleteTarget.exam.title}" نهائيًا، ومعه ${deleteTarget.summary.questionsCount} سؤال و ${deleteTarget.summary.resultsCount} نتيجة طلاب. لا يمكن التراجع.`
-      : `سيتم حذف ${deleteTarget.summary.examsCount} امتحان نهائيًا، ومعهم ${deleteTarget.summary.questionsCount} سؤال و ${deleteTarget.summary.resultsCount} نتيجة. لا يمكن التراجع.`;
+      ? `سيُحذف الامتحان "${deleteTarget.exam.title}" ومعه ${deleteTarget.summary.questionsCount} سؤال. يبقى ملخص ${deleteTarget.summary.resultsCount} نتيجة في السجل.`
+      : `سيُحذف ${deleteTarget.summary.examsCount} امتحانًا ومعها ${deleteTarget.summary.questionsCount} سؤال. يبقى ملخص ${deleteTarget.summary.resultsCount} نتيجة في السجل.`;
 
   const toOptions = (label, items = []) => [
     { value: "all", label },

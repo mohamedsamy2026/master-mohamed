@@ -1,6 +1,7 @@
 import {isBackendConfigured,requireSupabase,unwrap} from "../lib/supabaseClient";
 import { adminRpcPageResult, callOptionalAdminRpc, getAdminCachedRead } from "../lib/adminRpc";
 import { advanceStudentCleanup, runSingleStudentCleanup } from "./studentCleanupService";
+import { studentContactEditError } from "../utils/studentContactValidation";
 import {
   getStudents,
   getStudentById,
@@ -192,6 +193,8 @@ async function __getMasterStudentsPage({
 }
 
 export async function getMasterStudentDetails(studentId) {
+  const verifiedStudent = isBackendConfigured ? await getStudentById(studentId) : null;
+  if (isBackendConfigured && !verifiedStudent) return null;
   const [
     student,
     courses,
@@ -204,19 +207,28 @@ export async function getMasterStudentDetails(studentId) {
     books,
     ownedBooks,
   ] = await Promise.all([
-    getStudentById(studentId),
-    getAllCourses({ complete: true }),
-    getExams(),
+    verifiedStudent ?? getStudentById(studentId),
+    isBackendConfigured ? [] : getAllCourses({ complete: true }),
+    isBackendConfigured ? [] : getExams(),
     getEnrollmentsByStudentId(studentId),
     getResultsByStudentId(studentId),
     getSubscriptionRequestsByStudentId(studentId),
     getBookPurchaseRequestsByStudentId(studentId),
     getLessonAccessByStudentId(studentId),
-    getBooks(),
+    isBackendConfigured ? [] : getBooks(),
     getBookPurchaseHistoryByStudentId(studentId),
   ]);
 
   if (!student) return null;
+  let grantOptions;
+  if (isBackendConfigured) {
+    const ids = [...new Set([...enrollments,...lessonAccess].map(row => row.courseId).filter(Boolean))];
+    for (let i=0;i<ids.length;i+=100) {
+      const referenced = await unwrap(requireSupabase().from("courses").select("id,title").in("id",ids.slice(i,i+100)));
+      courses.push(...referenced);
+    }
+    grantOptions = await unwrap(requireSupabase().rpc("admin_student_grant_options", { p_student_id: studentId }));
+  }
 
   const coursesById = new Map(courses.map((item) => [String(item.id), item]));
   const examsById = new Map(exams.map((item) => [String(item.id), item]));
@@ -234,7 +246,7 @@ export async function getMasterStudentDetails(studentId) {
       return {
         id: result.id,
         examTitle: exam?.title ?? result.title ?? UNKNOWN,
-        courseTitle: coursesById.get(String(exam?.courseId))?.title ?? UNKNOWN,
+        courseTitle: coursesById.get(String(exam?.courseId))?.title ?? result.courseTitle ?? UNKNOWN,
         score: Number(result.score) || 0,
         total,
         percentage: total > 0 ? Math.round((Number(result.score) / total) * 100) : null,
@@ -250,7 +262,7 @@ export async function getMasterStudentDetails(studentId) {
       type: "subscription",
       typeLabel: "اشتراك",
       referenceNumber: request.referenceNumber ?? request.id,
-      description: coursesById.get(String(request.courseId))?.title ?? "طلب اشتراك",
+      description: coursesById.get(String(request.courseId))?.title ?? request.courseTitle ?? "طلب اشتراك",
       status: request.status,
       statusLabel: getLabel(REQUEST_STATUS_LABELS, request.status),
       createdAt: request.createdAt ?? null,
@@ -260,7 +272,7 @@ export async function getMasterStudentDetails(studentId) {
       type: "book",
       typeLabel: "شراء كتاب",
       referenceNumber: request.referenceNumber ?? request.id,
-      description: booksById.get(String(request.bookId))?.title ?? "طلب شراء كتاب",
+      description: booksById.get(String(request.bookId))?.title ?? request.bookTitle ?? "طلب شراء كتاب",
       status: request.status,
       statusLabel: getLabel(REQUEST_STATUS_LABELS, request.status),
       createdAt: request.createdAt ?? null,
@@ -282,8 +294,8 @@ export async function getMasterStudentDetails(studentId) {
   return {
     student: { ...student, isSuspended: Date.parse(student.suspendedUntil) > Date.now() },
     ownedBooks,
-    grantBooks: books.filter(book => !book.grade || String(book.grade) === String(student.grade)),
-    grantCourses: courses.filter(course => !course.grade || String(course.grade) === String(student.grade)),
+    grantBooks: grantOptions?.books ?? books.filter(book => !book.grade || String(book.grade) === String(student.grade)),
+    grantCourses: grantOptions?.courses ?? courses.filter(course => !course.grade || String(course.grade) === String(student.grade)),
     gradeLabel: getGradeLabel(student.grade),
     enrollments: enrollmentDetails,
     results: resultDetails,
@@ -324,6 +336,12 @@ export async function updateMasterStudent(studentId, updates) {
     if (normalized.email !== String(existing.email ?? "").trim()) {
       throw new Error("تغيير بريد الطالب يحتاج تحديث حساب تسجيل الدخول؛ لا يمكن تغييره من هذه الصفحة حاليًا.");
     }
+    for (const field of ["name", "phone", "guardianPhone"]) {
+      if (normalized[field] === String(existing[field] ?? "").trim()) normalized[field] = existing[field];
+      else if (field !== "name" && !normalized[field]) normalized[field] = null;
+    }
+    const validation = studentContactEditError(normalized, existing);
+    if (validation) throw new Error(validation);
   }
   if (!normalized.name) throw new Error("اسم الطالب مطلوب.");
   if (!normalized.grade) throw new Error("الصف الدراسي مطلوب.");

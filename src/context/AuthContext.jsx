@@ -17,6 +17,7 @@ export function AuthProvider({ children }) {
   const lastStatus = useRef("idle");
   const lastProfileRead = useRef(0);
   const sessionRef = useRef(null);
+  const profileRequest = useRef(null);
 
   const loadSession = useCallback(async (nextSession, force = false, silent = false) => {
     if (!mounted.current || !supabase) return null;
@@ -32,9 +33,13 @@ export function AuthProvider({ children }) {
     }
     // Cache is memory-only and must never cross an account boundary.
     if (lastUserId.current !== userId) {
+      profileRequest.current?.abort();
+      profileRequest.current = null;
       clearStudentDrafts(lastUserId.current);
       clearQueryCache();
       clearChatImageCache();
+      clearProfileCache();
+      setProfile(null);
     }
     lastUserId.current = userId;
     const currentRequest = ++requestId.current;
@@ -54,8 +59,11 @@ export function AuthProvider({ children }) {
       const nextProfile = await loadProfileCached(
         userId,
         async () => {
+          if (currentRequest !== requestId.current && lastUserId.current !== userId) return null;
+          const request = new AbortController();
+          profileRequest.current = request;
           const { data, error } = await supabase
-            .from("profiles").select("*").eq("id", userId).single();
+            .from("profiles").select("*").eq("id", userId).abortSignal(request.signal).single();
           if (error) throw error;
           return data;
         },
@@ -85,7 +93,9 @@ export function AuthProvider({ children }) {
 
   const refreshProfile = useCallback(async () => {
     if (!supabase) return null;
+    const version = requestId.current;
     const { data, error } = await supabase.auth.getSession();
+    if (requestId.current !== version) return null;
     if (error) {
       setProfileError("تعذّر التحقق من الجلسة. حاول مجددًا.");
       return null;
@@ -125,13 +135,14 @@ export function AuthProvider({ children }) {
       lastUserId.current = undefined;
       lastStatus.current = "idle";
       requestId.current += 1;
+      profileRequest.current?.abort();
       window.removeEventListener('focus', recheckOnFocus);
       subscription.unsubscribe();
     };
   }, [loadSession]);
 
   return (
-    <AuthContext.Provider value={{ session, profile, loading, profileError, refreshProfile }}>
+    <AuthContext.Provider value={{ session, profile: profile?.id === session?.user?.id ? profile : null, loading, profileError, refreshProfile }}>
       {children}
     </AuthContext.Provider>
   );

@@ -23,6 +23,7 @@ export async function sendChatToMaster(uid:string,text:string,storagePath?:strin
  safeUid(uid);
  const markup={inline_keyboard:[[{text:'الرد على الطالب',callback_data:`chat:${uid}`}]]};
  let message:any;
+ const captionPending = Boolean(storagePath && text.length>1024);
  if(storagePath){
    let bytes: Uint8Array;
    try { bytes = uploadedBytes ?? await readBytes(storagePath); }
@@ -30,7 +31,8 @@ export async function sendChatToMaster(uid:string,text:string,storagePath?:strin
    if(bytes.length>600000)throw Error('Chat attachment exceeds Telegram limit for this project');
    const isJpeg=storagePath.endsWith('.jpg');
    const method=isJpeg?'sendPhoto':'sendDocument';
-   const form=new FormData();form.set('chat_id',adminChat());form.set('caption',text.slice(0,900));
+   const form=new FormData();form.set('chat_id',adminChat());
+   form.set('caption',captionPending ? 'صورة من الطالب. يُرسل النص المصاحب في رسالة منفصلة.' : text);
    form.set('reply_markup',JSON.stringify(markup));
    form.set(isJpeg?'photo':'document',new Blob([Uint8Array.from(bytes)],{type:isJpeg?'image/jpeg':'image/webp'}),isJpeg?'chat-image.jpg':'chat-image.webp');
    const response=await fetch(`https://api.telegram.org/bot${token()}/${method}`,{method:'POST',body:form,signal:AbortSignal.timeout(10_000)});
@@ -39,7 +41,7 @@ export async function sendChatToMaster(uid:string,text:string,storagePath?:strin
    message=await telegram('sendMessage',{chat_id:adminChat(),text,reply_markup:markup});
  }
  if (!Number.isSafeInteger(message?.message_id) || message?.chat?.id == null) throw new TelegramDeliveryError('uncertain');
- return { remote_message_id: message.message_id as number, remote_chat_id: String(message.chat.id) };
+ return { remote_message_id: message.message_id as number, remote_chat_id: String(message.chat.id), captionPending };
 }
 
 export async function saveTelegramReplyMapping(uid:string,messageId:number,chatId:string) {

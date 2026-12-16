@@ -1,0 +1,16 @@
+-- Each selected RPC has its own transaction, as in PostgREST.
+SET ROLE authenticated;
+SET lock_timeout = '3s';
+SET statement_timeout = '8s';
+SELECT set_config('request.jwt.claim.sub',md5('ag-final-load-'||(:client_id+1)::text)::uuid::text,false);
+SELECT public.create_subscription_request_with_sender_phone('20000000-0000-0000-0000-000000000001','monthly',
+  'benchmark-sub-'||:client_id::text,'fixture','01012345678');
+SELECT public.create_book_request_with_sender_phone('30000000-0000-0000-0000-000000000001',
+  'benchmark-book-'||:client_id::text,'fixture','01012345678');
+SELECT set_config('request.jwt.claim.sub','10000000-0000-0000-0000-000000000099',false);
+SELECT public.approve_subscription_request((select id from public.subscription_requests where transaction_id='benchmark-sub-'||:client_id::text));
+SELECT public.approve_book_request((select id from public.book_purchase_requests where transaction_id='benchmark-book-'||:client_id::text));
+SELECT public.admin_revoke_book(md5('ag-final-load-'||(:client_id+1)::text)::uuid,'30000000-0000-0000-0000-000000000001',
+  (select id from public.book_purchase_requests where transaction_id='benchmark-book-'||:client_id::text));
+SELECT public.admin_grant_book(md5('ag-final-load-'||(:client_id+1)::text)::uuid,'30000000-0000-0000-0000-000000000001');
+SELECT public.admin_results_summary(current_date);

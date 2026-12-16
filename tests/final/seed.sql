@@ -1,9 +1,9 @@
 \set ON_ERROR_STOP on
 do $$ begin if current_database() !~ '^alghazi_dev_[a-z0-9_]+$' then raise exception 'disposable fixture database required'; end if; end $$;
 insert into auth.users(id,email,raw_user_meta_data) values
- ('10000000-0000-0000-0000-000000000001','student-a@example.invalid','{"name":"Synthetic A"}'),
- ('10000000-0000-0000-0000-000000000002','student-b@example.invalid','{"name":"Synthetic B"}'),
- ('10000000-0000-0000-0000-000000000099','admin@example.invalid','{"name":"Synthetic admin"}');
+ ('10000000-0000-0000-0000-000000000001','student-a@example.invalid','{"name":"Synthetic A","phone":"01000000001","guardian_phone":"01100000001"}'),
+ ('10000000-0000-0000-0000-000000000002','student-b@example.invalid','{"name":"Synthetic B","phone":"01000000002","guardian_phone":"01100000002"}'),
+ ('10000000-0000-0000-0000-000000000099','admin@example.invalid','{"name":"Synthetic admin","phone":"01000000003","guardian_phone":"01100000003"}');
 update public.profiles set role='admin' where id='10000000-0000-0000-0000-000000000099';
 insert into public.courses(id,slug,title,published) values
  ('20000000-0000-0000-0000-000000000001','final-fixture','Synthetic history',true);

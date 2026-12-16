@@ -1,10 +1,10 @@
 import { notifyError } from "../../lib/notifications";
 import { toArabicError } from "../../utils/arabicErrors";
 import { signOut } from "../../services/authService";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { NavLink, useNavigate, useLocation } from "react-router-dom";
-import { ADMIN_RESULTS_CHANGED, getAdminUnreadCounts } from "../../services/masterUnreadService";
+import { ADMIN_REQUESTS_SEEN, ADMIN_RESULTS_CHANGED, getAdminUnreadCounts } from "../../services/masterUnreadService";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import {
   faBars,
@@ -85,39 +85,32 @@ export default function MasterSidebar() {
   const navigate = useNavigate();
   const { pathname } = useLocation();
   const [unread, setUnread] = useState({ subscriptions: 0, books: 0, needsGrading: 0 });
-  const refreshUnread = useRef(null);
   useEffect(() => {
     let active = true;
     let running = false;
     let timer;
     let lastFetch = -Infinity;
     let resultsChanged = false;
-    const pendingSeen = new Set();
-    async function refresh(kind) {
-      if (kind) pendingSeen.add(kind);
+    async function refresh() {
       if (!active || running || document.visibilityState === 'hidden') return;
       clearTimeout(timer);
-      const seen = pendingSeen.values().next().value;
       resultsChanged = false;
       running = true;
-      let successful = false;
       try {
-        const counts = await getAdminUnreadCounts(seen);
-        successful = true;
-        if (seen) pendingSeen.delete(seen);
+        const counts = await getAdminUnreadCounts();
         if (active) setUnread(counts);
       } catch { /* Retain the last successful badge and retry on the next interval. */ }
       finally {
         running = false;
         lastFetch = performance.now();
         if (active && document.visibilityState === 'visible') {
-          timer = setTimeout(() => void refresh(), resultsChanged || (successful && pendingSeen.size) ? 0 : 60_000);
+          timer = setTimeout(() => void refresh(), resultsChanged ? 0 : 60_000);
         }
       }
     }
     function onVisible() {
       if (document.visibilityState === 'hidden') clearTimeout(timer);
-      else if (performance.now() - lastFetch >= 10_000 || pendingSeen.size || resultsChanged) void refresh();
+      else if (performance.now() - lastFetch >= 10_000 || resultsChanged) void refresh();
       else if (!running) {
         clearTimeout(timer);
         timer = setTimeout(() => void refresh(), 60_000);
@@ -127,26 +120,20 @@ export default function MasterSidebar() {
       resultsChanged = true;
       void refresh();
     }
-    refreshUnread.current = refresh;
-    // Give the initial route a chance to combine the read and seen marker.
     timer = setTimeout(() => void refresh(), 0);
     window.addEventListener('focus', onVisible);
     window.addEventListener(ADMIN_RESULTS_CHANGED, onResultsChanged);
+    window.addEventListener(ADMIN_REQUESTS_SEEN, onResultsChanged);
     document.addEventListener('visibilitychange', onVisible);
     return () => {
       active = false;
-      refreshUnread.current = null;
       clearTimeout(timer);
       window.removeEventListener('focus', onVisible);
       window.removeEventListener(ADMIN_RESULTS_CHANGED, onResultsChanged);
+      window.removeEventListener(ADMIN_REQUESTS_SEEN, onResultsChanged);
       document.removeEventListener('visibilitychange', onVisible);
     };
   }, []);
-  const seenKind = pathname.startsWith('/dashboard-master/book-requests') ? 'books'
-    : pathname.startsWith('/dashboard-master/subscriptions') ? 'subscriptions' : null;
-  useEffect(() => {
-    if (seenKind) void refreshUnread.current?.(seenKind);
-  }, [seenKind]);
 
   const handleNavClick = () => {
     if (isOpen) setIsOpen(false);

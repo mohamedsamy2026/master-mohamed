@@ -421,8 +421,9 @@ function normalizeQuestion(raw) {
   const text = requireText(raw.question, "نص السؤال مطلوب.");
   const score = Number(raw.score ?? 1);
 
-  if (Number.isNaN(score) || score <= 0)
-    throw new Error("درجة السؤال لازم تكون رقمًا أكبر من صفر.");
+  if (!Number.isFinite(score) || score <= 0 || score > 1000)
+    throw new Error("درجة السؤال لازم تكون أكبر من صفر ولا تتجاوز 1000.");
+  if ([...text].length > 4000) throw new Error("نص السؤال يتجاوز 4000 حرف.");
 
   if (type === "essay") return { type, question: text, score };
 
@@ -441,6 +442,8 @@ function normalizeQuestion(raw) {
   const correctIndex = Number(raw.correctAnswer);
 
   if (rawOptions.filter(Boolean).length < 2) throw new Error("لازم يكون فيه خيارين على الأقل.");
+  if (rawOptions.filter(Boolean).length > 20 || rawOptions.some(option => [...option].length > 1000))
+    throw new Error("الحد الأقصى 20 خيارًا و1000 حرف لكل خيار.");
 
   if (!Number.isInteger(correctIndex) || !rawOptions[correctIndex]) {
     throw new Error("الإجابة الصحيحة غير محددة أو تشير لخيار فاضي.");
@@ -499,6 +502,8 @@ export async function deleteAllMasterExamQuestions(examId) {
 // ---------------------------------------------------------------------------
 
 export async function previewMasterQuestionsImport(jsonText) {
+  if (new TextEncoder().encode(String(jsonText ?? "")).length > 4 * 1024 * 1024)
+    throw Error("حجم ملف الأسئلة يتجاوز 4 ميبيبايت.");
   let parsed;
 
   try {
@@ -512,6 +517,7 @@ export async function previewMasterQuestionsImport(jsonText) {
   if (!Array.isArray(list) || list.length === 0) {
     throw new Error("لازم يكون الـ JSON مصفوفة أسئلة (أو كائن فيه questions).");
   }
+  if (list.length > 5000) throw Error("الحد الأقصى للاستيراد 5000 سؤال.");
 
   const valid = [];
   const errors = [];
@@ -539,25 +545,28 @@ export async function previewMasterQuestionsImport(jsonText) {
 }
 
 export async function importMasterQuestions(examId, jsonText) {
-  const exam = await getAnyExamById(examId);
-
-  if (!exam) throw new Error("الامتحان غير موجود.");
-
   const preview = await previewMasterQuestionsImport(jsonText);
-
-  if (preview.valid.length === 0) throw new Error("مفيش أسئلة صحيحة للاستيراد.");
-
-  await createQuestions(
-    examId,
-    preview.valid.map((question) => {
-      const clean = { ...question };
-
-      delete clean.typeLabel;
-      delete clean.correctAnswerLabel;
-
-      return clean;
-    }),
-  );
+  if (preview.errors.length) throw new Error("صحّح أخطاء الملف بالكامل قبل الاستيراد.");
+  const questions = preview.valid.map(question => {
+    const clean = { ...question };
+    delete clean.typeLabel;
+    delete clean.correctAnswerLabel;
+    return clean;
+  });
+  if (isBackendConfigured) {
+    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(questions)));
+    const key = `alghazi:question-import:${examId}:${Array.from(new Uint8Array(digest), byte=>byte.toString(16).padStart(2,"0")).join("")}`;
+    const operation = localStorage.getItem(key) || crypto.randomUUID();
+    localStorage.setItem(key, operation);
+    const imported = await unwrap(requireSupabase().rpc("import_exam_questions", {
+      p_exam_id:examId,p_operation_id:operation,p_rows:questions,
+    }));
+    if (localStorage.getItem(key) === operation) localStorage.removeItem(key);
+    return { imported, skipped:0 };
+  }
+  const exam = await getAnyExamById(examId);
+  if (!exam) throw new Error("الامتحان غير موجود.");
+  await createQuestions(examId, questions);
   await syncTotalQuestions(examId);
 
   return { imported: preview.valid.length, skipped: preview.errors.length };
@@ -568,6 +577,11 @@ export async function importMasterQuestions(examId, jsonText) {
 // ---------------------------------------------------------------------------
 
 export async function getMasterExamDeleteSummary(examId) {
+  if (isBackendConfigured) {
+    const summary = await unwrap(requireSupabase().rpc("admin_delete_summary", { p_kind: "exam", p_id: examId }));
+    if (!summary?.title) throw new Error("العنصر غير موجود.");
+    return summary;
+  }
   const [exam, questions, results] = await Promise.all([
     getAnyExamById(examId),
     getQuestionsByExamId(examId),
@@ -584,6 +598,10 @@ export async function getMasterExamDeleteSummary(examId) {
 }
 
 export async function getMasterExamsDeleteAllSummary() {
+  if (isBackendConfigured) {
+    const summary = await unwrap(requireSupabase().rpc("admin_delete_summary", { p_kind: "exam", p_id: null }));
+    return summary;
+  }
   const [exams, questions, results] = await Promise.all([
     getExams(),
     getAllQuestions(),

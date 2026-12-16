@@ -29,6 +29,7 @@ import {
   softButtonClass,
 } from "../../Components/DashboardMaster/Shared/masterStyles";
 import useAsyncData from "../../hooks/useAsyncData";
+import useViewedAdminRequests from "../../hooks/useViewedAdminRequests";
 import useDebouncedValue from "../../hooks/useDebouncedValue";
 import { formatDate, formatDateTime, formatPrice } from "../../utils/formatters";
 import {
@@ -59,6 +60,7 @@ export default function MasterSubscriptions() {
   const [page, setPage] = useState(1);
   const [refreshKey, setRefreshKey] = useState(0);
   const [notice, setNotice] = useState("");
+  const [bulkProgress, setBulkProgress] = useState(null);
   const [actionError, setActionError] = useState("");
   const [isBusy, setIsBusy] = useState(false);
   const [details, setDetails] = useState(null);
@@ -92,6 +94,7 @@ export default function MasterSubscriptions() {
     [tab, debouncedSearch, grade, courseId, status, page, refreshKey],
   );
 
+  useViewedAdminRequests("subscriptions", data?.rows, !isEnrollments && !loading && !isFetching);
   const summary = summaryState.data;
   const reload = () => setRefreshKey((value) => value + 1);
   const changeFilter = (setter) => (value) => {
@@ -115,8 +118,8 @@ export default function MasterSubscriptions() {
     setActionError("");
 
     try {
-      await task();
-      setNotice(successMessage);
+      const result = await task();
+      setNotice(typeof successMessage === "function" ? successMessage(result) : successMessage);
       reload();
       return true;
     } catch (taskError) {
@@ -139,7 +142,9 @@ export default function MasterSubscriptions() {
     event.preventDefault();
 
     const ok = await run(
-      () => extendMasterEnrollment(extendTarget.row.id, extendTarget.days),
+      () => extendMasterEnrollment(extendTarget.row.id, extendTarget.days, {
+        operation: extendTarget.operation, expectedEnd: extendTarget.row.endsAt,
+      }),
       "تم تمديد الاشتراك.",
     );
 
@@ -147,7 +152,17 @@ export default function MasterSubscriptions() {
   };
 
   const confirmAction = async () => {
+    if (!confirmTarget || isBusy) return;
     const { kind, row } = confirmTarget;
+    setBulkProgress(null);
+    if (kind === "delete-all") {
+      const ok = await run(
+        () => deleteAllMasterSubscriptionRequests(setBulkProgress),
+        result => `تم حذف ${result.deletedRequests} طلبًا. الاشتراكات الفعّالة محفوظة.`,
+      );
+      if (ok) { setConfirmTarget(null); setDetails(null); }
+      return;
+    }
     const tasks = {
       approve: [
         () => approveMasterSubscriptionRequest(row.id),
@@ -157,10 +172,6 @@ export default function MasterSubscriptions() {
       delete: [
         () => deleteMasterSubscriptionRequest(row.id),
         "تم حذف الطلب. الاشتراك الفعلي (إن وُجد) لم يتأثر.",
-      ],
-      "delete-all": [
-        () => deleteAllMasterSubscriptionRequests(),
-        "تم حذف كل الطلبات. الاشتراكات الفعلية لم تتأثر.",
       ],
       end: [() => endMasterEnrollment(row.id), "تم إنهاء الاشتراك."],
     };
@@ -181,7 +192,7 @@ export default function MasterSubscriptions() {
     ],
     "delete-all": [
       "حذف كل الطلبات",
-      "سيتم حذف كل طلبات الاشتراك نهائيًا. الاشتراكات الفعلية تفضل كما هي.",
+      "سيتم حذف الطلبات الموجودة عند التأكيد أو متابعة العملية المحفوظة. تبقى الطلبات الجديدة والاشتراكات الفعّالة محفوظة.",
     ],
     end: [
       "إنهاء الاشتراك",
@@ -337,7 +348,7 @@ export default function MasterSubscriptions() {
                     <div className="flex items-center gap-2">
                       <button
                         type="button"
-                        onClick={() => setExtendTarget({ row, days: "30" })}
+                        onClick={() => setExtendTarget({ row, days: "30", operation: crypto.randomUUID() })}
                         disabled={row.status === "ended"}
                         className={softButtonClass}
                       >
@@ -356,6 +367,7 @@ export default function MasterSubscriptions() {
                 ) : (
                   <li
                     key={row.id}
+                    data-request-receipt={row.status === "pending" ? row.id : undefined}
                     className="grid grid-cols-1 gap-3 px-5 py-4 xl:grid-cols-[1fr_1.2fr_1.3fr_0.8fr_1fr_0.9fr_auto] xl:items-center xl:gap-4"
                   >
                     <div>
@@ -486,7 +498,7 @@ export default function MasterSubscriptions() {
               min="1"
               max="365"
               value={extendTarget.days}
-              onChange={(name, value) => setExtendTarget({ ...extendTarget, days: value })}
+              onChange={(_, value) => setExtendTarget({ ...extendTarget, days: value, operation: crypto.randomUUID() })}
               hint="بيبدأ التمديد من تاريخ نهاية الاشتراك الحالي (أو من اليوم لو منتهي)."
               required
             />
@@ -512,7 +524,7 @@ export default function MasterSubscriptions() {
         isDanger={confirmTarget ? dangerKinds.includes(confirmTarget.kind) : false}
         isLoading={isBusy}
         title={confirmTitle}
-        message={confirmMessage}
+        message={<>{confirmMessage}{bulkProgress && <span role="status" className="mt-2 block">حُذف {bulkProgress.removed} من {bulkProgress.total}.</span>}{confirmTarget?.kind === "delete-all" && actionError && <span role="alert" className="mt-2 block text-danger">{actionError} أكّد مجددًا للاستكمال.</span>}</>}
         confirmLabel="تأكيد"
         onConfirm={confirmAction}
         onCancel={() => !isBusy && setConfirmTarget(null)}

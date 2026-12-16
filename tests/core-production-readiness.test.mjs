@@ -39,7 +39,7 @@ test("notification intent precedes message creation and a mapping retry cannot r
   const chat=read("supabase/functions/chat-api/index.ts");
   assert.ok(chat.indexOf("enqueueChat(db,uid,id,true)") < chat.indexOf("createDoc(messagePath"));
   const queue=read("supabase/functions/_shared/chatDelivery.ts");
-  assert.match(queue,/if \(phase === 'send'\)[\s\S]*await sendChatToMaster[\s\S]*await update\(\{ \.\.\.remote, phase: 'map'/);
+  assert.match(queue,/if \(phase === 'send'\)[\s\S]*?const sent = await sendChatToMaster\([\s\S]*?await update\(\{\s*\.\.\.remote,[^}]*phase: 'map'/);
   assert.match(queue,/await saveTelegramReplyMapping[\s\S]*phase: 'delivered'/);
   const sql=read("supabase/migrations/202612150006_chat_delivery_queue.sql");
   assert.match(sql,/for update skip locked/);

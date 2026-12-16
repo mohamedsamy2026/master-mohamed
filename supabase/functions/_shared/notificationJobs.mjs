@@ -48,8 +48,15 @@ export function notificationLink(job, siteUrl) {
 }
 
 export function validJobSecret(expected, incoming) {
-  return typeof expected === 'string' && expected.length >= 32 &&
-    typeof incoming === 'string' && incoming.length === expected.length &&
-    // No secret values are written to logs or returned to callers.
-    expected === incoming;
+  return validServiceSecret(expected, incoming, 32);
+}
+
+export function validServiceSecret(expected, incoming, minimum) {
+  if (typeof expected !== 'string' || expected.length < minimum || expected.length > 1024 ||
+      typeof incoming !== 'string' || incoming.length !== expected.length) return false;
+  let difference = 0;
+  for (let index = 0; index < expected.length; index++) {
+    difference |= expected.charCodeAt(index) ^ incoming.charCodeAt(index);
+  }
+  return difference === 0;
 }

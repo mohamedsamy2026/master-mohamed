@@ -76,7 +76,7 @@ export default function App() {
         <Route path="/courses/:courseId" element={<CourseDetails />} />
         <Route path="/books" element={<Books />} />
         <Route path="/books/:bookId/purchase" element={<BookPurchase />} />
-        <Route path="/exam-result/:examId" element={<ExamResult />} />
+        <Route path="/exam-result/:examId" element={<ProtectedRoute><ExamResult /></ProtectedRoute>} />
 
         <Route path="/dashboard-student/exams/:examId" element={<ProtectedRoute><ExamInterface /></ProtectedRoute>} />
         <Route path="/courses/:courseId/lessons/:lessonId" element={<ProtectedRoute><LessonPage /></ProtectedRoute>} />

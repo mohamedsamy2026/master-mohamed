@@ -32,6 +32,7 @@ import {
   textareaClass,
 } from "../../Components/DashboardMaster/Shared/masterStyles";
 import useAsyncData from "../../hooks/useAsyncData";
+import { finalizeExpiredExamSessions, getExpiredExamSessionCounts } from "../../services/examSessionService";
 import { formatDateTime } from "../../utils/formatters";
 import {
   deleteAllMasterExamQuestions,
@@ -77,6 +78,7 @@ export default function MasterExamManage() {
   const [confirmTarget, setConfirmTarget] = useState(null);
 
   const details = useAsyncData(() => getMasterExamDetails(examId), [examId, refreshKey]);
+  const expiredSessions = useAsyncData(() => getExpiredExamSessionCounts(examId), [examId, refreshKey]);
   const questions = useAsyncData(
     () => getMasterExamQuestionsPage(examId, { page, pageSize: PAGE_SIZE }),
     [examId, page, refreshKey],
@@ -205,15 +207,20 @@ export default function MasterExamManage() {
 
   const confirmDelete = async () => {
     const target = confirmTarget;
-    const { ok } = await run(async () => {
+    const { ok, result } = await run(async () => {
       if (target.kind === "question") await deleteMasterQuestion(examId, target.question.id);
       if (target.kind === "all-questions") await deleteAllMasterExamQuestions(examId);
       if (target.kind === "exam") await deleteMasterExam(examId);
+      if (target.kind === "expired-sessions") return finalizeExpiredExamSessions(examId);
     });
 
     if (!ok) return;
 
     setConfirmTarget(null);
+    if (target.kind === "expired-sessions") {
+      setNotice(`تم إنهاء ${result} جلسة. تظهر نتائج الجلسات التي احتوت على إجابات محفوظة فقط.`);
+      return;
+    }
 
     if (target.kind === "exam") {
       navigate("/dashboard-master/exams");
@@ -226,8 +233,10 @@ export default function MasterExamManage() {
 
   const confirmMessage = !confirmTarget
     ? ""
+    : confirmTarget.kind === "expired-sessions"
+      ? "سيتم إنهاء حتى 20 جلسة منتهية. تُسلّم الإجابات المحفوظة للتصحيح، وتُغلق الجلسات الفارغة دون نتيجة."
     : confirmTarget.kind === "exam"
-      ? `سيتم حذف الامتحان "${confirmTarget.summary.title}" نهائيًا، ومعه ${confirmTarget.summary.questionsCount} سؤال و ${confirmTarget.summary.resultsCount} نتيجة طلاب. لا يمكن التراجع.`
+      ? `سيُحذف الامتحان "${confirmTarget.summary.title}" ومعه ${confirmTarget.summary.questionsCount} سؤال. يبقى ملخص ${confirmTarget.summary.resultsCount} نتيجة في السجل.`
       : confirmTarget.kind === "all-questions"
         ? "سيتم حذف كل أسئلة هذا الامتحان. الامتحان ونتائجه تفضل كما هي. لا يمكن التراجع."
         : "سيتم حذف هذا السؤال نهائيًا.";
@@ -255,6 +264,19 @@ export default function MasterExamManage() {
           <MasterEmptyState title={details.error || "جاري التحميل..."} />
         ) : (
           <>
+            {(expiredSessions.data || expiredSessions.error) && (
+              <section className={`${cardClass} mb-5 p-4`}>
+                <h2 className="font-bold text-white">الجلسات المنتهية</h2>
+                {expiredSessions.error ? <p role="alert" className="text-danger">{expiredSessions.error}</p> : (
+                  <>
+                    <p className="mt-2 text-sm text-white/60">بإجابات محفوظة: {expiredSessions.data.withAnswers} · بدون إجابات: {expiredSessions.data.empty}</p>
+                    <button type="button" className={softButtonClass}
+                      disabled={isBusy || (!expiredSessions.data.withAnswers && !expiredSessions.data.empty)}
+                      onClick={() => setConfirmTarget({ kind: "expired-sessions" })}>إنهاء الجلسات المنتهية</button>
+                  </>
+                )}
+              </section>
+            )}
             <section className="mb-6 grid grid-cols-2 gap-4 xl:grid-cols-4">
               <MasterStatCard label="عدد الأسئلة" value={exam.questionsCount} icon={faPlus} />
               <MasterStatCard label="مجموع الدرجات" value={exam.totalScore} icon={faPenToSquare} />
@@ -630,7 +652,7 @@ export default function MasterExamManage() {
               <button
                 type="button"
                 onClick={confirmImport}
-                disabled={isBusy || !importModal.preview?.valid.length}
+                disabled={isBusy || !importModal.preview?.valid.length || Boolean(importModal.preview?.errors.length)}
                 className={primaryButtonClass}
               >
                 {isBusy
@@ -647,14 +669,16 @@ export default function MasterExamManage() {
         isDanger
         isLoading={isBusy}
         title={
-          confirmTarget?.kind === "exam"
+          confirmTarget?.kind === "expired-sessions"
+            ? "تسليم الجلسات المنتهية"
+            : confirmTarget?.kind === "exam"
             ? "حذف الامتحان"
             : confirmTarget?.kind === "all-questions"
               ? "حذف كل الأسئلة"
               : "حذف السؤال"
         }
         message={confirmMessage}
-        confirmLabel="تأكيد الحذف"
+        confirmLabel={confirmTarget?.kind === "expired-sessions" ? "تأكيد التسليم" : "تأكيد الحذف"}
         onConfirm={confirmDelete}
         onCancel={() => !isBusy && setConfirmTarget(null)}
       />

@@ -17,8 +17,8 @@ import {
 
 import { faTelegram } from "@fortawesome/free-brands-svg-icons";
 
-import useAsyncData from "../../hooks/useAsyncData";
-import { getMasterProfile } from "../../services/masterProfileService";
+import usePublicContacts from "../../hooks/usePublicContacts";
+import { useAuth } from "../../context/authContextValue";
 
 // اسم كل قسم يظهر في الشريط الرفيع حسب أول جزء بعد /dashboard-master
 const PAGE_TITLES = {
@@ -40,15 +40,15 @@ export default function MasterTopbar({
   const { pathname } = useLocation();
 
   // الاسم ورابط Telegram بيتقروا من إعدادات المستر (والقيم الافتراضية لحد ما توصل)
-  const [contactRefresh, setContactRefresh] = useState(0);
+  const { profile, refreshProfile } = useAuth();
+  const { telegramUrl: contactTelegram } = usePublicContacts();
   useEffect(() => {
-    const onUpdate = () => setContactRefresh((n) => n + 1);
+    const onUpdate = event => { if (event.detail?.telegramUrl !== undefined) void refreshProfile(); };
     window.addEventListener("alghazi:contact-updated", onUpdate);
     return () => window.removeEventListener("alghazi:contact-updated", onUpdate);
-  }, []);
-  const { data: profile } = useAsyncData(() => getMasterProfile(), [pathname, contactRefresh]);
+  }, [refreshProfile]);
   const masterName = profile?.name || defaultName;
-  const telegramUrl = profile?.telegramUrl || defaultTelegramUrl;
+  const telegramUrl = contactTelegram || defaultTelegramUrl;
 
   // الرئيسية فقط: /dashboard-master أو /dashboard-master/
   const isHome = pathname.replace(/\/+$/, "") === "/dashboard-master";

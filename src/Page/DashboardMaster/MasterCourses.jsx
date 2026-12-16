@@ -45,9 +45,9 @@ function buildDeleteMessage(summary, isAll) {
       : `سيتم حذف الكورس "${summary.title}" نهائيًا، ومعه:`,
     `• ${summary.unitsCount} وحدة و ${summary.lessonsCount} درس`,
     `• ${summary.examsCount} امتحان و ${summary.questionsCount} سؤال`,
-    `• ${summary.resultsCount} نتيجة امتحانات`,
+    `• يبقى ملخص ${summary.resultsCount} نتيجة امتحان في السجل`,
     `• ${summary.enrollmentsCount} اشتراك (منها ${summary.activeEnrollmentsCount} نشط)`,
-    `• ${summary.requestsCount} طلب اشتراك و ${summary.lessonAccessCount} صلاحية درس`,
+    `• تُحذف ${summary.lessonAccessCount} صلاحية درس وتبقى ${summary.requestsCount} طلبات اشتراك في السجل`,
     "الطلاب أنفسهم لن يُحذفوا. لا يمكن التراجع عن هذا الإجراء.",
   ];
 

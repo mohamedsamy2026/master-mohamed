@@ -25,6 +25,7 @@ import {
   primaryButtonClass,
 } from "../../Components/DashboardMaster/Shared/masterStyles";
 import useAsyncData from "../../hooks/useAsyncData";
+import useViewedAdminRequests from "../../hooks/useViewedAdminRequests";
 import useDebouncedValue from "../../hooks/useDebouncedValue";
 import { formatDate, formatDateTime, formatPrice } from "../../utils/formatters";
 import { revokeStudentBook } from '../../services/studentAccessService';
@@ -47,7 +48,7 @@ const CONFIRM_TEXTS = {
   delete: ["حذف الطلب", "سيتم حذف الطلب نهائيًا. لو كان مقبولًا، حق الطالب في الكتاب يفضل كما هو."],
   "delete-all": [
     "حذف كل الطلبات",
-    "سيتم حذف كل طلبات شراء الكتب. الطلاب اللي اشتروا كتبًا يفضل حقهم فيها.",
+    "سيتم حذف الطلبات الموجودة عند التأكيد أو متابعة العملية المحفوظة. تبقى الطلبات الجديدة وملكيات الكتب محفوظة.",
   ],
 };
 
@@ -61,6 +62,7 @@ export default function MasterBookRequests() {
   const [page, setPage] = useState(1);
   const [refreshKey, setRefreshKey] = useState(0);
   const [notice, setNotice] = useState("");
+  const [bulkProgress, setBulkProgress] = useState(null);
   const [actionError, setActionError] = useState("");
   const [isBusy, setIsBusy] = useState(false);
   const [details, setDetails] = useState(null);
@@ -75,6 +77,7 @@ export default function MasterBookRequests() {
     [debouncedSearch, grade, bookId, status, page, refreshKey],
   );
 
+  useViewedAdminRequests("books", data?.rows, !loading && !isFetching);
   const summary = summaryState.data;
   const changeFilter = (setter) => (value) => {
     setter(value);
@@ -94,12 +97,14 @@ export default function MasterBookRequests() {
   };
 
   const confirmAction = async () => {
+    if (!confirmTarget || isBusy) return;
     const { kind, row } = confirmTarget;
+    setBulkProgress(null);
     const tasks = {
       approve: [() => approveMasterBookRequest(row.id), "تم قبول الطلب وتسجيل الكتاب للطالب."],
       reject: [() => rejectMasterBookRequest(row.id), "تم رفض الطلب."],
       delete: [() => deleteMasterBookRequest(row.id), "تم حذف الطلب."],
-      "delete-all": [() => deleteAllMasterBookRequests(), "تم حذف كل الطلبات."],
+      "delete-all": [() => deleteAllMasterBookRequests(setBulkProgress), ""],
       revoke: [async () => {
         if (!await revokeStudentBook(row.studentId, row.bookId, row.id)) throw Error('هذه الملكية لم تعد فعّالة.');
       }, 'تم إلغاء الملكية مع حفظ طلب الشراء.'],
@@ -110,13 +115,13 @@ export default function MasterBookRequests() {
     setConfirmError('');
 
     try {
-      await task();
-      setNotice(message);
+      const result = await task();
+      setNotice(kind === "delete-all" ? `تم حذف ${result.deletedRequests} طلبًا.` : message);
       setConfirmTarget(null);
       setDetails(null);
       if (kind !== 'revoke') setRefreshKey((value) => value + 1);
     } catch (taskError) {
-      setConfirmError(toArabicError(taskError));
+      setConfirmError(kind === "delete-all" ? `${toArabicError(taskError)} أكّد مجددًا للاستكمال.` : toArabicError(taskError));
     } finally {
       setIsBusy(false);
     }
@@ -243,6 +248,7 @@ export default function MasterBookRequests() {
               {data.rows.map((row) => (
                 <li
                   key={row.id}
+                  data-request-receipt={row.status === "pending" ? row.id : undefined}
                   className="grid grid-cols-1 gap-3 px-5 py-4 xl:grid-cols-[1fr_1.2fr_1.4fr_0.8fr_1fr_0.9fr_auto] xl:items-center xl:gap-4"
                 >
                   <div>
@@ -324,7 +330,7 @@ export default function MasterBookRequests() {
         isDanger={confirmTarget ? confirmTarget.kind !== "approve" : false}
         isLoading={isBusy}
         title={confirmTitle}
-        message={<>{confirmMessage}{confirmError && <span role="alert" className="mt-2 block text-red-300">{confirmError}</span>}</>}
+        message={<>{confirmMessage}{isBusy && bulkProgress && <span role="status" className="mt-2 block">حُذف {bulkProgress.removed} من {bulkProgress.total}.</span>}{confirmError && <span role="alert" className="mt-2 block text-red-300">{confirmError}</span>}</>}
         confirmLabel="تأكيد"
         onConfirm={confirmAction}
         onCancel={() => { if (!isBusy) { setConfirmTarget(null); setConfirmError(''); } }}

@@ -1,9 +1,10 @@
 import { json, adminClient } from '../_shared/auth.ts';
-import { createDoc, delDoc, getDoc, putDoc, uploadBytes, safeUid } from '../_shared/firebase.ts';
+import { createDoc, deleteDocumentVersion, getBulkChatDocument, getDoc, putDoc, uploadBytes, safeUid } from '../_shared/firebase.ts';
 import { probeMessage } from '../_shared/chatSync.mjs';
 import { telegram } from '../_shared/telegram.ts';
 import { readLimitedBytes, readLimitedJsonObject, RequestBodyError } from '../_shared/limitedJson.mjs';
 import { logFailure } from '../_shared/edgeSafety.mjs';
+import { validServiceSecret } from '../_shared/notificationJobs.mjs';
 import {
   deterministicTelegramMessageId,
   isAuthorizedTelegramActor,
@@ -39,7 +40,7 @@ Deno.serve(async (req: Request) => {
   if (req.method !== 'POST') return json({ error: 'Method not allowed' }, 405);
   const secret = Deno.env.get('TELEGRAM_WEBHOOK_SECRET');
   if (!secret || secret.length < 16) return json({ error: 'Telegram webhook not configured' }, 503);
-  if (req.headers.get('X-Telegram-Bot-Api-Secret-Token') !== secret) {
+  if (!validServiceSecret(secret,req.headers.get('X-Telegram-Bot-Api-Secret-Token'),16)) {
     return json({ error: 'Forbidden' }, 403);
   }
 
@@ -92,7 +93,17 @@ Deno.serve(async (req: Request) => {
       return json({ ok: true });
     }
     if (command === '/cancel') {
-      await delDoc(`telegram_selected/${adminId}`).catch(() => {});
+      const updateId = Number(update.update_id);
+      await deterministicTelegramMessageId(updateId);
+      const selectionPath = `telegram_selected/${adminId}`;
+      const commandPath = `telegram_cancel/${updateId}`;
+      let saved = await getDoc(commandPath);
+      if (!saved) {
+        const selection = await getBulkChatDocument(selectionPath);
+        saved = await createDoc(commandPath, { version:selection?.updateTime ?? null }) ?? await getDoc(commandPath);
+        if (!saved) throw Error('cancel scope unavailable');
+      }
+      if (saved.version) await deleteDocumentVersion(selectionPath,String(saved.version));
       await notifyAdmin(authorizedChat, 'تم إلغاء اختيار الطالب.');
       return json({ ok: true });
     }
@@ -102,16 +113,24 @@ Deno.serve(async (req: Request) => {
     const id = await deterministicTelegramMessageId(updateId);
     if (await getDoc(`telegram_processed/${updateId}`)) return json({ ok: true, duplicate: true });
 
-    const replyToId = message.reply_to_message?.message_id ?? null;
-    const replyMapping = replyToId == null ? null : await getDoc(`telegram_map/${replyToId}`);
-    const selected = replyToId == null ? await getDoc(`telegram_selected/${adminId}`) : null;
-    const candidate = resolveTelegramStudent({ replyToId, replyMapping, selected, authorizedChatId: authorizedChat });
-    if (!candidate) {
+    const db = adminClient();
+    const pinned = await db.from('telegram_reply_routes').select('student_id').eq('update_id', updateId).maybeSingle();
+    if (pinned.error) throw pinned.error;
+    let recipient = pinned.data?.student_id;
+    if (!pinned.data) {
+      const replyToId = message.reply_to_message?.message_id ?? null;
+      const replyMapping = replyToId == null ? null : await getDoc(`telegram_map/${replyToId}`);
+      const selected = replyToId == null ? await getDoc(`telegram_selected/${adminId}`) : null;
+      const candidate = resolveTelegramStudent({ replyToId, replyMapping, selected, authorizedChatId: authorizedChat });
+      const route = await db.rpc('pin_telegram_reply', { p_update_id: updateId, p_student_id: candidate ? safeUid(candidate) : null });
+      if (route.error) throw route.error;
+      recipient = route.data;
+    }
+    if (!recipient) {
       await notifyAdmin(authorizedChat, 'لم يتم تحديد طالب. استخدم Reply على رسالة الطالب، أو زر «الرد على الطالب» أولًا.');
       return json({ ok: true, noRecipient: true });
     }
-    const uid = safeUid(candidate);
-    const db = adminClient();
+    const uid = safeUid(recipient);
     const { data: student, error: studentError } = await db.from('profiles')
       .select('id').eq('id', uid).eq('role', 'student').maybeSingle();
     if (studentError) throw studentError;

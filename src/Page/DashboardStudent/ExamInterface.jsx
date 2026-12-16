@@ -7,6 +7,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useAuth } from "../../context/authContextValue";
 import { getOpenExamSessions, openExamSession, saveExamDraft } from "../../services/examSessionService";
 import { confirmExamSubmission, createDraftWriter, draftKey, removeDraft, restoreAnswers } from "../../utils/examAttempt";
+import { examAnswerLimitError } from "../../utils/examAnswerLimits";
 
 import { Link, useNavigate, useParams } from "react-router-dom";
 
@@ -58,6 +59,10 @@ async function loadAttempt(examId, studentId) {
       removeDraft(key);
       return { submitted: true };
     }
+    if (session.status === "closed_empty") {
+      removeDraft(key);
+      return { closedWithoutAnswers: true };
+    }
     const restored = session.status === "active"
       ? restoreAnswers(session, key)
       : { answers: session.draft_answers ?? {} };
@@ -94,6 +99,9 @@ function ExamPage({ examId, studentId, retry }) {
   if (loadError || attempt === undefined) {
     return <PageLoadState loading={!loadError} error={loadError} label="جاري تحميل الاختبار والتحقق من صلاحيتك..." onRetry={retry} className="pt-24" />;
   }
+  if (attempt?.closedWithoutAnswers) {
+    return <PageLoadState error="انتهى الوقت دون إجابات محفوظة، ولم تُسجّل نتيجة." className="pt-24" />;
+  }
   if (attempt && (attempt.session.questions.length || attempt.session.status === "expired")) {
     return <ExamWorkspace attempt={attempt} retry={retry} />;
   }
@@ -111,6 +119,7 @@ function ExamWorkspace({ attempt, retry }) {
   const [showSubmitConfirmation, setShowSubmitConfirmation] = useState(false);
   const [saveState, setSaveState] = useState("");
   const [sync, setSync] = useState("");
+  const [answerError, setAnswerError] = useState(() => examAnswerLimitError(attempt.answers));
   const [deadline, setDeadline] = useState(session.deadline);
   const deadlineRef = useRef(session.deadline);
   const writer = useRef(null);
@@ -218,14 +227,28 @@ function ExamWorkspace({ attempt, retry }) {
 
   const handleSubmit = useCallback(async (automatic = false) => {
     if (isSubmittingRef.current) return;
+    const snapshot = answersRef.current;
+    if (!automatic) {
+      const validation = examAnswerLimitError(snapshot);
+      if (validation) {
+        setShowSubmitConfirmation(false);
+        setAnswerError(validation);
+        return;
+      }
+    }
     isSubmittingRef.current = true;
     writer.current?.stop();
     setShowSubmitConfirmation(false);
     setSaveState("saving");
-    const snapshot = answersRef.current;
+    let noSavedAnswers = false;
     const confirmed = await confirmExamSubmission(async () => {
       if (isBackendConfigured) {
-        return submitExamAttempt({ studentId, examId, answers: snapshot });
+        try {
+          return await submitExamAttempt({ studentId, examId, answers: automatic ? null : snapshot });
+        } catch (error) {
+          noSavedAnswers = error?.message === "exam expired without saved answers";
+          throw error;
+        }
       }
       const autoScore = calculateAutoScore(snapshot);
       const essayTotal = examQuestions.filter(q => q.type === "essay")
@@ -240,6 +263,7 @@ function ExamWorkspace({ attempt, retry }) {
     if (confirmed && key) removeDraft(key);
     if (!mounted.current) return;
     if (!confirmed) {
+      if (noSavedAnswers) { setSaveState("empty"); return; }
       setSaveState("unknown");
       notifyError("تعذّر تأكيد التسليم. سنراجع حالة المحاولة عند عودة الاتصال.");
       return;
@@ -269,7 +293,9 @@ function ExamWorkspace({ attempt, retry }) {
     const next = { ...answersRef.current, [currentQuestion.id]: answer };
     answersRef.current = next;
     setAnswers(next);
-    writer.current?.edit(next);
+    const validation = examAnswerLimitError(next);
+    setAnswerError(validation);
+    if (!validation) writer.current?.edit(next);
   };
 
   const handleNext = () => {
@@ -290,6 +316,7 @@ function ExamWorkspace({ attempt, retry }) {
     }
   };
 
+  if (saveState === "empty") return <PageLoadState error="انتهى الوقت دون إجابات محفوظة، ولم تُسجّل نتيجة." className="pt-24" />;
   if (saveState === "unknown" || sync === "conflict" || sync === "closed") {
     const message = saveState === "unknown"
       ? "لم نتأكد من وصول التسليم. تحقّق من حالة المحاولة قبل إعادة الإرسال. بعد انتهاء الوقت يعتمد الخادم آخر إجابات وصلته في الموعد."
@@ -369,6 +396,7 @@ function ExamWorkspace({ attempt, retry }) {
           <p role="status" className="mb-4 text-sm text-gold">عند اختلاف الإجابات بين تبويبين، استعدنا النسخة الأحدث من الخادم. راجع إجاباتك قبل التسليم.</p>
         )}
         {syncMessage && <p role="status" className="mb-4 text-sm text-gold">{syncMessage}</p>}
+        {answerError && <p role="alert" className="mb-4 text-sm text-danger">{answerError}</p>}
         <div className="grid grid-cols-1 gap-6 xl:grid-cols-[1fr_280px]">
           <div className="min-w-0">
             {/* Progress */}

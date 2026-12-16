@@ -1,5 +1,6 @@
 import { normalizeYouTubeUrl, normalizeGoogleDriveUrl } from "../utils/lessonMediaUrls";
 import {isBackendConfigured,requireSupabase,unwrap} from "../lib/supabaseClient";
+import { invalidateQueryPrefixes } from "../lib/queryCache";
 import {
   createCourse,
   deleteAllCourses,
@@ -301,6 +302,11 @@ export async function moveMasterUnit(unitId, direction) {
 }
 
 export async function getMasterUnitDeleteSummary(unitId) {
+  if (isBackendConfigured) {
+    const summary = await unwrap(requireSupabase().rpc("admin_delete_summary", { p_kind: "unit", p_id: unitId }));
+    if (!summary?.title) throw new Error("العنصر غير موجود.");
+    return summary;
+  }
   const [unit, exams] = await Promise.all([getUnitById(unitId), getExams()]);
 
   if (!unit) throw new Error("الوحدة غير موجودة.");
@@ -313,6 +319,13 @@ export async function getMasterUnitDeleteSummary(unitId) {
 }
 
 export async function deleteMasterUnit(unitId) {
+  if (isBackendConfigured) {
+    const [unit] = await unwrap(requireSupabase().from("units").delete().eq("id", unitId).select("title"));
+    if (!unit) throw new Error("الوحدة غير موجودة.");
+    invalidateLessonIndex();
+    invalidateQueryPrefixes(["exams:published:", "master:dashboard:"]);
+    return unit;
+  }
   const unit = await getUnitById(unitId);
 
   if (!unit) throw new Error("الوحدة غير موجودة.");
@@ -359,6 +372,13 @@ export async function moveMasterLesson(lessonId, direction) {
 }
 
 export async function deleteMasterLesson(courseId, lessonId) {
+  if (isBackendConfigured) {
+    const [lesson] = await unwrap(requireSupabase().from("lessons").delete().eq("id", lessonId).select("id"));
+    if (!lesson) throw new Error("الدرس غير موجود.");
+    invalidateLessonIndex();
+    invalidateQueryPrefixes("master:dashboard:");
+    return { ok: true };
+  }
   await deleteLessonAccessByLessonIds([lessonId]);
   await deleteLesson(lessonId);
   invalidateLessonIndex();
@@ -405,6 +425,11 @@ async function buildDeleteSummary(courseIds) {
 }
 
 export async function getMasterCourseDeleteSummary(courseId) {
+  if (isBackendConfigured) {
+    const summary = await unwrap(requireSupabase().rpc("admin_delete_summary", { p_kind: "course", p_id: courseId }));
+    if (!summary?.title) throw new Error("العنصر غير موجود.");
+    return summary;
+  }
   const course = await getAnyCourseById(courseId);
 
   if (!course) throw new Error("الكورس غير موجود.");
@@ -413,6 +438,10 @@ export async function getMasterCourseDeleteSummary(courseId) {
 }
 
 export async function getMasterCoursesDeleteAllSummary() {
+  if (isBackendConfigured) {
+    const summary = await unwrap(requireSupabase().rpc("admin_delete_summary", { p_kind: "course", p_id: null }));
+    return summary;
+  }
   const courses = await getAllCourses();
 
   return buildDeleteSummary(courses.map((course) => course.id));

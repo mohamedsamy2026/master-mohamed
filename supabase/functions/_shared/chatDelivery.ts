@@ -45,7 +45,14 @@ export async function deliverOne(db: Db, student?: string, message?: string, byt
   let attempts = job.attempts;
   let phase = job.phase;
   let sending = false;
+  let sendingCaption = false;
+  let captionPending = job.caption_pending === true;
+  let captionId = job.caption_message_id;
   try {
+    if (job.caption_in_flight) {
+      await update({ phase:'uncertain',claim_token:null,claimed_at:null });
+      return 'uncertain';
+    }
     if (phase === 'send') {
       const [stored, profile] = await Promise.all([
         getDoc(`chats/${uid}/messages/${job.message_id}`),
@@ -54,23 +61,36 @@ export async function deliverOne(db: Db, student?: string, message?: string, byt
       if (profile.error) throw profile.error;
       if (!stored && Date.now()-Date.parse(job.created_at)<90_000) throw Error('chat write still pending');
       if (!stored || profile.data?.role !== 'student') { await remove(); return 'discarded'; }
-      const name = String(profile.data.name || '').trim().slice(0, 100) || 'طالب';
+      const name = String(profile.data.name || '').trim().slice(0, 70) || 'طالب';
       sending = true;
-      remote = await sendChatToMaster(uid, `رسالة من الطالب: ${name}\n${String(stored.text || '').slice(0, 3800)}`,
+      const sent = await sendChatToMaster(uid, `رسالة من الطالب: ${name}\n${String(stored.text || '')}`,
         stored.storagePath, bytes);
+      remote = { remote_message_id:sent.remote_message_id,remote_chat_id:sent.remote_chat_id };
+      captionPending = sent.captionPending;
       // Persist the provider receipt before writing any Firestore reply maps.
-      await update({ ...remote, phase: 'map', attempts: 1 });
+      await update({ ...remote, caption_pending:captionPending, phase: 'map', attempts: 1 });
       phase = 'map';
       attempts = 1;
     }
     await saveTelegramReplyMapping(uid, remote.remote_message_id, remote.remote_chat_id);
+    if (captionPending) {
+      const stored = await getDoc(`chats/${uid}/messages/${job.message_id}`);
+      if (!stored) { await remove(); return 'discarded'; }
+      await update({caption_in_flight:true});
+      sendingCaption = true;
+      const sent = await sendChatToMaster(uid, String(stored.text || ''));
+      captionId = sent.remote_message_id;
+      await update({caption_pending:false,caption_in_flight:false,caption_message_id:captionId});
+      sendingCaption = false;
+    }
+    if (captionId) await saveTelegramReplyMapping(uid,captionId,remote.remote_chat_id);
     await update({ phase: 'delivered', claim_token: null, claimed_at: null });
     return 'delivered';
   } catch (error) {
-    const outcome = phase === 'map' || !sending ? 'retry'
+    const outcome = !sendingCaption && (phase === 'map' || !sending) ? 'retry'
       : error instanceof TelegramDeliveryError ? error.outcome : 'uncertain';
     const retry = retryChatJob(attempts, outcome, error instanceof TelegramDeliveryError ? error.retryAfter : 0);
-    await update({ ...retry, claim_token: null, claimed_at: null });
+    await update({ ...retry, caption_in_flight:false, claim_token: null, claimed_at: null });
     return retry.phase || 'retry';
   }
 }

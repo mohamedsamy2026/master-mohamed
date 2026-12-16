@@ -36,5 +36,6 @@
 
 - [دليل التشغيل والنشر والصيانة والنسخ الاحتياطية](SETUP_GUIDE.md)
 - [حالة التسليم والتحقق الفني](IMPLEMENTATION_STATUS.md)
+- [تقرير التحسينات المحلية والقياسات وخطة الإصدار](AL_GHAZI_FINAL_OPTIMIZATION_REPORT_AR.md)
 - [قائمة الاستلام والتحقق بعد أي تحديث](docs/DELIVERY_CHECKLIST.md)
 - [حدود الخدمات والتوسع المستقبلي](docs/KNOWN_LIMITS.md)

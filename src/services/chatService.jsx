@@ -1,5 +1,6 @@
 import { isBackendConfigured, requireSupabase } from '../lib/supabaseClient';
-import { clearChatImageCache, loadChatImage, peekChatImage, rememberChatImage } from '../lib/chatImageCache';
+import { runAdminBulkCleanup } from './adminBulkCleanup';
+import { chatImageCacheVersion, clearChatImageCache, loadChatImage, peekChatImage, rememberChatImage } from '../lib/chatImageCache';
 
 const messageTimeFormatter = new Intl.DateTimeFormat('ar-EG', { hour: 'numeric', minute: '2-digit' });
 
@@ -11,7 +12,8 @@ async function api(action, payload = {}, signal = AbortSignal.timeout(25_000)) {
   if (error) {
     let detail;
     try { detail = await error.context?.json?.(); } catch { /* Supabase may not return JSON. */ }
-    throw new Error(detail?.error || 'تعذّر الاتصال بخدمة المحادثات. حاول مرة أخرى.');
+    throw Object.assign(new Error(detail?.error || 'تعذّر الاتصال بخدمة المحادثات. حاول مرة أخرى.'),
+      { status: error.context?.status });
   }
   if (data?.error) throw new Error(data.error);
   return data;
@@ -68,8 +70,9 @@ function fileToBase64(file) {
 
 export async function prepareMessage({ type = 'text', text = '', file, id }) {
   const safeText = String(text).trim();
-  if (safeText.length > 4000 || (type === 'text' && !safeText)) {
-    throw new Error('اكتب رسالة لا تتجاوز 4000 حرف.');
+  const textLimit = type === 'image' ? 900 : 4000;
+  if (safeText.length > textLimit || (type === 'text' && !safeText)) {
+    throw new Error(`اكتب نصًا لا يتجاوز ${textLimit} حرف.`);
   }
   if (!isBackendConfigured) throw new Error('خدمة المحادثات غير مهيأة.');
   let image;
@@ -95,9 +98,10 @@ export async function prepareMessage({ type = 'text', text = '', file, id }) {
 }
 
 export async function sendMessage(payload) {
+  const cacheVersion = chatImageCacheVersion();
   const result = await api('send', payload);
   if (!result?.message?.id) throw new Error('تعذّر تأكيد حفظ الرسالة.');
-  if (result.message?.imageUrl) rememberChatImage(imageKey(result.message), result.message.imageUrl);
+  if (result.message?.imageUrl) rememberChatImage(imageKey(result.message), result.message.imageUrl, cacheVersion);
   return {
     ...mapMessage(result.message),
     telegramDelivered: result.telegramDelivered === true,
@@ -107,11 +111,12 @@ export async function sendMessage(payload) {
 
 }
 
-export async function deleteAllMessages() {
+export async function deleteAllMessages(onProgress) {
   if (isBackendConfigured) {
-    const result = await api('deleteAll');
+    const result = await runAdminBulkCleanup('chat', onProgress,
+      jobId => api('deleteAll', { jobId }, AbortSignal.timeout(90_000)));
     clearChatImageCache();
-    return result.deletedMessages;
+    return { deletedMessages: result.removed, warnings: result.warnings };
   }
   throw new Error('خدمة المحادثات غير مهيأة.');
 }

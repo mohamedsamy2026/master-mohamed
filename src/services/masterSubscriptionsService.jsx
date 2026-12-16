@@ -1,4 +1,6 @@
 import { invalidateQueryPrefixes } from "../lib/queryCache";
+import { isBackendConfigured, requireSupabase, unwrap } from "../lib/supabaseClient";
+import { runAdminBulkCleanup } from "./adminBulkCleanup";
 import { callOptionalAdminRpc, adminRpcPageResult, getAdminCachedRead } from "../lib/adminRpc";
 import { adminOptions } from "./adminOptionsService";
 import {
@@ -153,11 +155,18 @@ async function __getMasterEnrollmentsPage({
 }
 
 // تمديد مباشر/استثنائي: بيبدأ من آخر تاريخ نهاية (أو النهارده لو الاشتراك منتهي)
-async function __extendMasterEnrollment(enrollmentId, days) {
+async function __extendMasterEnrollment(enrollmentId, days, { expectedEnd, operation } = {}) {
   const count = Number(days);
 
   if (!Number.isInteger(count) || count < 1 || count > 365) {
     throw new Error("عدد أيام التمديد لازم يكون من 1 إلى 365.");
+  }
+  if (isBackendConfigured) {
+    if (!operation || !expectedEnd) throw Error("حدّث بيانات الاشتراك قبل التمديد.");
+    await unwrap(requireSupabase().rpc("extend_enrollment_once", {
+      p_enrollment_id:enrollmentId,p_days:count,p_expected_end:expectedEnd,p_operation_id:operation,
+    }));
+    return { ok: true };
   }
 
   const enrollment = await getEnrollmentById(enrollmentId);
@@ -305,7 +314,8 @@ async function __deleteMasterSubscriptionRequest(requestId) {
 }
 
 // بيحذف الطلبات فقط: الاشتراكات الفعلية بتفضل زي ما هي
-async function __deleteAllMasterSubscriptionRequests() {
+async function __deleteAllMasterSubscriptionRequests(onProgress) {
+  if (isBackendConfigured) return { deletedRequests: (await runAdminBulkCleanup("subscriptions", onProgress)).removed };
   return { deletedRequests: await deleteAllSubscriptionRequests() };
 }
 

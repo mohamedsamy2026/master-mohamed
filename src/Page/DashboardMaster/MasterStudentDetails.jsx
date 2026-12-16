@@ -1,4 +1,5 @@
 import { toArabicError } from "../../utils/arabicErrors";
+import { studentContactEditError } from "../../utils/studentContactValidation";
 import { GOVERNORATES, getGovernorateLabel } from "../../utils/governorates";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
@@ -119,10 +120,15 @@ export default function MasterStudentDetails() {
   const saveStudent = async (event) => {
     event.preventDefault();
     if (!draft || isSaving) return;
+    const contact = Object.fromEntries(["name", "phone", "guardianPhone"].map(field => [
+      field, draft[field] === data.student[field] ? draft[field] : String(draft[field] ?? "").trim(),
+    ]));
+    const validation = studentContactEditError(contact, data.student);
+    if (validation) { setError(validation); return; }
     setIsSaving(true);
     setError("");
     try {
-      const savedStudent = await updateMasterStudent(studentId, draft);
+      const savedStudent = await updateMasterStudent(studentId, { ...draft, ...contact });
       setData((current) => ({
         ...current,
         student: { ...savedStudent, isSuspended: Date.parse(savedStudent.suspendedUntil) > Date.now() },

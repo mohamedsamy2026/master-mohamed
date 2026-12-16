@@ -11,14 +11,35 @@ export function safeUid(id) {
 }
 export async function getDoc(path) { return state().docs.get(path) ?? null; }
 export async function putDoc(path,value) {
+  if (state().failWriteDoc===path) throw Error("synthetic Firestore write unavailable");
   state().docs.set(path,{id:path.split("/").at(-1),...value});
 }
 export async function createDoc(path,value) {
+  if (state().failChatWrite && path.startsWith("chats/")) throw Error("synthetic chat write unavailable");
   if (state().docs.has(path)) return null;
   await putDoc(path,{...value,sequence:++state().sequence});
   return getDoc(path);
 }
-export async function delDoc(path) { state().docs.delete(path); }
+export async function delDoc(path) {
+  if (state().failDeleteDoc===path) throw Error("synthetic document deletion unavailable");
+  state().docs.delete(path);
+}
+export async function getBulkChatDocument(path) { return getDoc(path); }
+export async function deleteDocumentVersion(path, version) {
+  if ((await getDoc(path))?.updateTime===version) await delDoc(path);
+}
+export async function listBulkChatDocuments(cursor) {
+  return [...state().docs].filter(([path])=>path.includes("/messages/")).map(([path, doc])=>({
+    ...doc,name:"fixture/documents/"+path,
+  })).filter(doc=>cursor==null || doc.name>cursor).sort((a,b)=>a.name.localeCompare(b.name)).slice(0,12);
+}
+export async function deleteBulkChatMessage(path, updateTime) {
+  assertVersion(await getDoc(path),updateTime);
+  await delDoc(path);
+}
+function assertVersion(doc, version) {
+  if (!doc || doc.updateTime!==version) throw Error("synthetic version mismatch");
+}
 export async function listDocs(path, pageSize=40) {
   const depth=path.split("/").length+1;
   const items=[...state().docs].filter(([key])=>key.startsWith(path+"/")&&key.split("/").length===depth).map(([,v])=>v);
@@ -44,7 +65,14 @@ export async function studentTelegramDocuments(collection,uid) {
 export async function removeStudentChatMetadata(uid) { state().docs.delete(`chats/${uid}`); }
 export async function countChatMessages(uid) { return (await recentMessages(uid)).messages.length; }
 export async function uploadBytes() { throw Error("no file in text fixture"); }
-export async function readBytes() { throw Error("no file in text fixture"); }
+export async function readBytes() {
+  if (state().syntheticImage) return state().syntheticImage;
+  throw Error("no file in text fixture");
+}
+export async function deleteBytes(name) {
+  if (state().failBulkMedia) throw Error("synthetic media deletion unavailable");
+  (state().removedMedia ??= []).push(name);
+}
 export const decodeBase64 = atob;
 export const encodeBase64 = btoa;
 export const RESET_DOCUMENT = "__reset";

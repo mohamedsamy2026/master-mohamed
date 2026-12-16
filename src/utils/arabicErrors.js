@@ -17,6 +17,17 @@ export function toArabicError(error, fallback = "حدث خطأ غير متوقع
     return "لا يمكن تغيير أسئلة هذا الاختبار لارتباطها بمحاولات أو نتائج محفوظة.";
   if (lower.includes("exam unavailable"))
     return "الاختبار غير متاح حاليًا. راجع موعده وصلاحية الاشتراك.";
+  if (lower.includes("exam expired without saved answers")) return "انتهى الوقت دون إجابات محفوظة، ولم تُسجّل نتيجة.";
+  if (lower.includes("exam essay too long")) return "الحد الأقصى للإجابة المقالية 4000 حرف.";
+  if (lower.includes("exam draft too large")) return "حجم المسودة تجاوز الحد المسموح.";
+  if (lower.includes("invalid student name")) return "أدخل اسمًا صحيحًا من 3 إلى 100 حرف.";
+  if (lower.includes("invalid student phone")) return "رقم هاتف الطالب غير صالح.";
+  if (lower.includes("invalid guardian phone")) return "رقم هاتف ولي الأمر غير صالح.";
+  if (lower.includes("same guardian phone")) return "رقم ولي الأمر يجب أن يكون مختلفًا عن رقم الطالب.";
+  if (lower.includes("transaction id already used")) return "رقم عملية التحويل مستخدم بالفعل.";
+  if (lower.includes("enrollment changed") || lower.includes("enrollment ended or missing"))
+    return "تغيّر الاشتراك أو انتهى منذ فتح النافذة. حدّث القائمة ثم راجع الطلب.";
+  if (lower.includes("invalid imported")) return "يوجد سؤال غير صالح في الملف. راجع الأنواع والخيارات والدرجات.";
 
   if (code === "23505" || lower.includes("duplicate key") || lower.includes("unique constraint")) {
     if (lower.includes("phone")) return "رقم الهاتف مسجل بالفعل، يُرجى استخدام رقم آخر.";

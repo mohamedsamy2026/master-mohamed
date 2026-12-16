@@ -2,12 +2,10 @@ import { adminClient } from '../_shared/auth.ts';
 import { browserHandler, corsResponse, preflight } from '../_shared/cors.ts';
 import {
   createDoc,
-  delDoc,
   getDoc,
   putDoc,
   listDocs,
   recentMessages,
-  clearChat,
   countChatMessages,
   uploadBytes,
   readBytes,
@@ -15,7 +13,7 @@ import {
   encodeBase64,
   safeUid,
 } from '../_shared/firebase.ts';
-import { cleanupStudentTelegram } from '../_shared/telegram.ts';
+import { stepBulkChatCleanup } from '../_shared/bulkChatCleanup.ts';
 import { deliverOne, enqueueChat, readySavedChat } from '../_shared/chatDelivery.ts';
 import { readLimitedJsonObject, RequestBodyError } from '../_shared/limitedJson.mjs';
 import { edgeGate, logFailure } from '../_shared/edgeSafety.mjs';
@@ -99,8 +97,9 @@ Deno.serve(browserHandler(async (req) => {
     if (action === 'send') {
       const type = input.type === 'image' ? 'image' : 'text';
       const text = typeof input.text === 'string' ? input.text.trim() : '';
-      if (text.length > MAX_TEXT || (type === 'text' && text.length === 0)) {
-        return corsResponse({ error: 'اكتب رسالة لا تتجاوز 4000 حرف.' }, 400);
+      const textLimit = type === 'image' ? 900 : MAX_TEXT;
+      if (text.length > textLimit || (type === 'text' && text.length === 0)) {
+        return corsResponse({ error: `اكتب نصًا لا يتجاوز ${textLimit} حرف.` }, 400);
       }
       const suppliedId = String(input.clientMessageId || '');
       if (suppliedId && !uuidPattern.test(suppliedId)) {
@@ -204,27 +203,9 @@ Deno.serve(browserHandler(async (req) => {
     }
 
     if (action === 'deleteAll') {
-      let deletedMessages = 0;
-      for (;;) {
-        const page = await listDocs('chats', 100);
-        if (!page.items.length) break;
-        for (const chat of page.items) {
-          deletedMessages += await clearChat(chat.id);
-          await cleanupStudentTelegram(chat.id);
-        }
-        const jobs=await db.from('chat_delivery_queue').delete().in('student_id',page.items.map(chat=>chat.id));
-        if (jobs.error) throw jobs.error;
-        if (!page.nextPageToken) break;
-      }
-      for (const collection of ['telegram_map', 'telegram_selected', 'telegram_pending']) {
-        for (;;) {
-          const page = await listDocs(collection, 100);
-          if (!page.items.length) break;
-          for (const item of page.items) await delDoc(`${collection}/${item.id}`);
-          if (!page.nextPageToken) break;
-        }
-      }
-      return corsResponse({ deletedMessages });
+      const jobId = String(input.jobId ?? '');
+      if (!uuidPattern.test(jobId)) return corsResponse({error:'رقم عملية الحذف مطلوب.'},400);
+      return corsResponse(await stepBulkChatCleanup(db,jobId));
     }
 
     return corsResponse({ error: 'عملية غير معروفة.' }, 400);

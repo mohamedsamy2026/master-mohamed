@@ -70,7 +70,7 @@ const EGYPTIAN_MOBILE_REGEX = /^01[0125][0-9]{8}$/;
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
-const NAME_REGEX = /^[\u0600-\u06FFa-zA-Z\s]+$/;
+import { studentNameError } from "../utils/studentContactValidation";
 
 function validateSignupForm(formData, grades) {
 
@@ -88,13 +88,9 @@ function validateSignupForm(formData, grades) {
 
     errors.fullName = "يرجى إدخال الاسم الكامل.";
 
-  } else if (normalizedName.length < 3) {
+  } else if (studentNameError(normalizedName)) {
 
-    errors.fullName = "الاسم الكامل يجب أن يكون 3 أحرف على الأقل.";
-
-  } else if (!NAME_REGEX.test(normalizedName)) {
-
-    errors.fullName = "يرجى إدخال اسم صحيح بدون أرقام أو رموز.";
+    errors.fullName = studentNameError(normalizedName);
 
   }
 

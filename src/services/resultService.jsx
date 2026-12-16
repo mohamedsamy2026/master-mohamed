@@ -3,6 +3,7 @@ import {isBackendConfigured,requireSupabase,unwrap} from "../lib/supabaseClient"
 import {camelize} from "../mappers/case";
 import { v4 as uuidv4 } from "uuid";
 import { ADMIN_RESULTS_CHANGED } from "./masterUnreadService";
+import { readComplete } from "../lib/completeRead";
 
 import results from "../data/results";
 
@@ -16,17 +17,48 @@ export async function getResults() {
   return results.map((result) => ({ ...result }));
 }
 
-export async function getResultsByStudentId(studentId) {
+export async function getResultsByStudentId(studentId, { signal } = {}) {
   if (!studentId) return [];
-  return getCachedQuery(`student:results:${studentId}`, async () => {
-    if(isBackendConfigured){return (await unwrap(requireSupabase().from("exam_attempts").select("*").eq("student_id",studentId).order("submitted_at",{ascending:false}))).map(resultMap);}
+  async function load() {
+    if (isBackendConfigured) {
+      const timeout = AbortSignal.timeout(12_000);
+      const request = signal ? AbortSignal.any([signal,timeout]) : timeout;
+      const rows = await readComplete(count => requireSupabase().from("exam_attempts")
+        .select("*",count ? {count:"exact"} : {}).eq("student_id",studentId)
+        .order("submitted_at",{ascending:false}).order("id").abortSignal(request),1000);
+      return rows.map(resultMap);
+    }
     return results.filter((result) => String(result.studentId) === String(studentId));
-  }, 8_000);
+  }
+  return signal ? load() : getCachedQuery(`student:results:${studentId}`, load, 8_000);
+}
+
+export async function getStudentExamStates(studentId, examIds) {
+  if (!isBackendConfigured) return getResultsByStudentId(studentId);
+  const ids = [...new Set(examIds.filter(Boolean))].sort();
+  if (!ids.length) return [];
+  return getCachedQuery(`student:results:${studentId}:exam-states:${JSON.stringify(ids)}`, async () => {
+    const db = requireSupabase();
+    const states = [];
+    for (let index=0;index<ids.length;index+=50) {
+      const rows = await unwrap(db.from("exam_attempts").select("historical_exam_id,status")
+        .eq("student_id",studentId).in("historical_exam_id",ids.slice(index,index+50)));
+      states.push(...rows.map(row=>({ examId:row.historical_exam_id,status:row.status })));
+    }
+    return states;
+  }, 8000);
 }
 
 // الامتحان مسموح مرة واحدة فقط، فعمليًا فيه نتيجة واحدة لكل طالب/امتحان
-export async function getResultByExamId(examId, studentId) {
-  if(isBackendConfigured){let q=requireSupabase().from("exam_attempts").select("*").eq("historical_exam_id",examId);if(studentId)q=q.eq("student_id",studentId);const rows=await unwrap(q.order("submitted_at",{ascending:false}).limit(1));return rows[0]?resultMap(rows[0]):null;}
+export async function getResultByExamId(examId, studentId, { signal } = {}) {
+  if (isBackendConfigured) {
+    let query = requireSupabase().from("exam_attempts").select("*").eq("historical_exam_id", examId);
+    if (studentId) query = query.eq("student_id", studentId);
+    const timeout = AbortSignal.timeout(12_000);
+    const rows = await unwrap(query.order("submitted_at", { ascending: false }).limit(1)
+      .abortSignal(signal ? AbortSignal.any([signal, timeout]) : timeout));
+    return rows[0] ? resultMap(rows[0]) : null;
+  }
 
   const matches = results.filter(
     (result) =>
@@ -44,9 +76,11 @@ export async function getResultById(resultId) {
     const rows=await unwrap(requireSupabase().from("exam_attempts").select("*").eq("id",resultId));
     if(!rows[0])return null;
     const row=resultMap(rows[0]);
-    const details=await unwrap(requireSupabase().from("attempt_answers").select("historical_question_id,answer,awarded_score").eq("attempt_id",resultId));
-    row.answers=Object.fromEntries(details.map(d=>[d.historical_question_id,d.answer]));
-    row.essayScores=Object.fromEntries(details.filter(d=>d.awarded_score!==null).map(d=>[d.historical_question_id,d.awarded_score]));
+    const details=await readComplete(count=>requireSupabase().from("attempt_answers")
+      .select("id:historical_question_id,answer,awarded_score", count ? { count: "exact" } : {})
+      .eq("attempt_id",resultId).order("historical_question_id"));
+    row.answers=Object.fromEntries(details.map(d=>[d.id,d.answer]));
+    row.essayScores=Object.fromEntries(details.filter(d=>d.awarded_score!==null).map(d=>[d.id,d.awarded_score]));
     return row;
   }
 

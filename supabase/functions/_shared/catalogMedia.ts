@@ -27,8 +27,15 @@ export async function retireCatalogImage(db: Db, publicId: string) {
 
 export async function sweepCatalogMedia(db: Db) {
   const now = new Date().toISOString();
-  const {data,error} = await db.from('catalog_media_tickets').select('public_id')
-    .in('state',['issued','retiring']).lte('next_check',now).order('next_check').limit(1);
+  const {data,error} = await db.from('catalog_media_tickets').select('public_id,state,next_check')
+    .in('state',['issued','retiring','used']).lte('next_check',now).order('next_check').limit(1);
   if (error) throw error;
-  if (data?.[0]) await retireCatalogImage(db,data[0].public_id);
+  const ticket = data?.[0];
+  if (!ticket) return;
+  const result = await retireCatalogImage(db,ticket.public_id);
+  if (result==='retained' && ticket.state==='used') {
+    const deferred = await db.from('catalog_media_tickets').update({next_check:'infinity'})
+      .eq('public_id',ticket.public_id).eq('state','used').eq('next_check',ticket.next_check);
+    if (deferred.error) throw deferred.error;
+  }
 }

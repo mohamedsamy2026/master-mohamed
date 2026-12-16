@@ -22,16 +22,18 @@ const previousFetch=globalThis.fetch;
 globalThis.Deno={env:{get:key=>fixtureValues[key]},serve:fn=>{globalThis.lastFixtureHandler=fn;}};
 globalThis.fetch=async (url,opts)=>{
   if(typeof url!=="string"||!url.startsWith(providerBase)) throw Error("outbound network disabled in fixture");
-  const body=typeof opts?.body==="string"?JSON.parse(opts.body):null;
-  globalThis.finalEdgeFixture.sends.push({method:url.slice(providerBase.length),body});
-  if(globalThis.finalEdgeFixture.telegramStatus===429)
+  const body=typeof opts?.body==="string"?JSON.parse(opts.body):opts?.body instanceof FormData ? {caption:opts.body.get("caption")} : null;
+  const method=url.slice(providerBase.length);
+  globalThis.finalEdgeFixture.sends.push({method,body});
+  if(globalThis.finalEdgeFixture.telegramStatus===429 || (globalThis.finalEdgeFixture.captionCooldown && method==="sendMessage"))
     return Response.json({ok:false,error_code:429,parameters:{retry_after:120}},{status:429});
-  return Response.json({ok:true,result:{message_id:42,chat:{id:801}}});
+  return Response.json({ok:true,result:{message_id:globalThis.finalEdgeFixture.distinctTelegramIds?41+globalThis.finalEdgeFixture.sends.length:42,chat:{id:801}}});
 };
 for (const route of ["chat-api","telegram-webhook","telegram-notify","delete-student","student-account-status"]) {
   await import(`../../supabase/functions/${route}/index.ts`);
   handlers[route]=globalThis.lastFixtureHandler;
 }
+const { deliverOne } = await import("../../supabase/functions/_shared/chatDelivery.ts");
 test.after(()=>{hooks.deregister();globalThis.fetch=previousFetch;delete globalThis.Deno;delete globalThis.lastFixtureHandler;delete globalThis.finalEdgeFixture;});
 
 const ok=data=>({data,error:null});
@@ -57,6 +59,8 @@ function memoryTable(state,table) {
     is(k,v){filters.push(row=>row[k]===v);return this;},
     not(k,op,v){assert.equal(op,"is");filters.push(row=>row[k]!==v);return this;},
     contains(k,v){filters.push(row=>Object.entries(v).every(([name,value])=>row[k]?.[name]===value));return this;},
+    lt(k,v){filters.push(row=>row[k]<v);return this;},
+    or(){return this;},
     update(value){action="update";payload=value;return this;},
     upsert(value){action="upsert";payload=value;return this;},
     delete(){action="delete";return this;},limit(n){limit=n;return this;},
@@ -101,10 +105,22 @@ function setup() {
         return ok({status:role!==(studentAction?"student":"admin")?403:state.status??200});
       }
       if(func==="claim_chat_delivery") {
-        const job=state.tables.chat_delivery_queue?.find(row=>row.phase==="send"&&row.claim_token==null);
+        const job=state.tables.chat_delivery_queue?.find(row=>["send","map"].includes(row.phase)&&row.claim_token==null);
         if(!job)return ok([]);
         Object.assign(job,{claim_token:"fake-claim",attempts:1});
         return ok([job]);
+      }
+      if(func==="pin_telegram_reply") {
+        const rows=state.tables.telegram_reply_routes??(state.tables.telegram_reply_routes=[]);
+        let route=rows.find(row=>row.update_id===args.p_update_id);
+        if(!route){route={update_id:args.p_update_id,student_id:args.p_student_id};rows.push(route);}
+        return ok(route.student_id);
+      }
+      if(func==="claim_chat_bulk_cleanup") {
+        const row=state.tables.admin_bulk_cleanups?.find(item=>item.id===args.p_job&&!item.finished_at&&!item.claim_token);
+        if(!row)return ok([]);
+        row.claim_token="fixture-chat-lease";
+        return ok([{...row}]);
       }
       if(func==="claim_student_cleanup") {
         const row=state.tables.student_cleanup_items?.find(item=>
@@ -285,4 +301,98 @@ test("batch removal distinguishes progress, completion and failed items, then re
   assert.deepEqual((await retry.json()).batch,{id:mid,total:2,done:1,failed:0,pending:1});
   assert.deepEqual(await (await step()).json(),{batch:{id:mid,total:2,done:2,failed:0,pending:0},progressed:true});
   assert.deepEqual(state.authDeletes,[a,b]);
+});
+
+test("Telegram retries remain pinned when the selected student changes after a failed write or acknowledgement", async()=>{
+  const state=setup();
+  state.docs.set(`chats/${a}`,{id:a});
+  state.docs.set(`chats/${b}`,{id:b});
+  const select=uid=>state.docs.set("telegram_selected/701",{uid,updatedAt:new Date().toISOString()});
+  const update={update_id:432,message:{from:{id:701},chat:{id:801},text:"Synthetic pinned reply"}};
+  const send=()=>call("telegram-webhook",update,{"X-Telegram-Bot-Api-Secret-Token":fakeHook});
+  select(a);
+  state.failChatWrite=true;
+  assert.equal((await send()).status,500);
+  select(b);
+  state.failChatWrite=false;
+  state.failWriteDoc="telegram_processed/432";
+  const responses=await Promise.all([send(),send()]);
+  assert.ok(responses.every(response=>response.status===200));
+  assert.equal([...state.docs.keys()].filter(path=>path.startsWith(`chats/${a}/messages/`)).length,1);
+  assert.equal([...state.docs.keys()].filter(path=>path.startsWith(`chats/${b}/messages/`)).length,0);
+});
+
+test("Telegram cancel acknowledges real deletion and a replay preserves a newer selection",async()=>{
+  const state=setup();
+  const selection="telegram_selected/701";
+  state.docs.set(selection,{uid:a,updateTime:"old"});
+  state.failDeleteDoc=selection;
+  const cancel={update_id:433,message:{from:{id:701},chat:{id:801},text:"/cancel"}};
+  const send=()=>call("telegram-webhook",cancel,{"X-Telegram-Bot-Api-Secret-Token":fakeHook});
+  assert.equal((await send()).status,500);
+  assert.equal(state.sends.length,0);
+  state.failDeleteDoc=null;
+  state.docs.set(selection,{uid:b,updateTime:"new"});
+  assert.equal((await send()).status,200);
+  assert.equal(state.docs.get(selection).uid,b);
+});
+
+test("chat bulk deletion resumes a failed attachment and leaves messages created after confirmation",async()=>{
+  const state=setup();
+  const oldPath=`chats/${a}/messages/${mid}`;
+  const newPath=`chats/${b}/messages/${mid}`;
+  state.docs.set(oldPath,{id:mid,createTime:"2026-01-01T00:00:01Z",updateTime:"v1",storagePath:`chats/${a}/${mid}.webp`});
+  state.docs.set(newPath,{id:mid,createTime:"2026-01-01T00:00:03Z",updateTime:"v2",createdAt:"2025-01-01T00:00:00Z"});
+  state.tables.admin_bulk_cleanups=[{id:mid,kind:"chat",started_at:"2026-01-01T00:00:02Z",removed:0,warnings:0}];
+  const step=()=>call("chat-api",{action:"deleteAll",jobId:mid},{Authorization:admin});
+  state.failBulkMedia=true;
+  assert.equal((await step()).status,500);
+  assert.equal(state.tables.admin_bulk_cleanups[0].removed,0);
+  assert.ok(state.docs.has(newPath));
+  state.failBulkMedia=false;
+  assert.deepEqual(await (await step()).json(),{id:mid,removed:1,warnings:0,done:true,progressed:true});
+  assert.equal((await (await step()).json()).removed,1);
+  assert.equal(state.removedMedia.length,1);
+  assert.ok(state.docs.has(newPath));
+});
+
+test("chat batch reports unavailable Telegram copies once and does not rescan a completed job",async()=>{
+  const state=setup();
+  const ref=`telegram_ref/${a}/messages/42`;
+  state.docs.set(ref,{chatId:"801",createTime:"2026-01-01T00:00:01Z",updateTime:"v1"});
+  state.tables.admin_bulk_cleanups=[{id:mid,kind:"chat",started_at:"2026-01-01T00:00:02Z",removed:0,warnings:0}];
+  state.telegramStatus=429;
+  const step=()=>call("chat-api",{action:"deleteAll",jobId:mid},{Authorization:admin});
+  assert.deepEqual(await (await step()).json(),{id:mid,removed:0,warnings:1,done:true,progressed:true});
+  assert.equal((await (await step()).json()).warnings,1);
+  assert.equal(state.sends.length,1);
+});
+
+test("long legacy image text is delivered intact after a cooldown without sending the image twice",async()=>{
+  const state=setup();
+  const text="س".repeat(1600);
+  state.distinctTelegramIds=true;
+  state.captionCooldown=true;
+  state.syntheticImage=new Uint8Array([1,2,3,4]);
+  state.tables.chat_delivery_queue=[{student_id:a,message_id:mid,phase:"send",claim_token:null,attempts:0}];
+  state.docs.set(`chats/${a}/messages/${mid}`,{id:mid,text,storagePath:`chats/${a}/${mid}.webp`});
+  assert.equal(await deliverOne(state.db,a,mid),"retry");
+  assert.equal(state.tables.chat_delivery_queue[0].phase,"map");
+  assert.equal(state.tables.chat_delivery_queue[0].remote_message_id,42);
+  state.captionCooldown=false;
+  assert.equal(await deliverOne(state.db,a,mid),"delivered");
+  assert.deepEqual(state.sends.map(note=>note.method),["sendDocument","sendMessage","sendMessage"]);
+  assert.equal(state.sends.at(-1).body.text,text);
+  assert.equal(state.docs.get("telegram_map/44").uid,a);
+});
+
+test("chat rejects oversized image text before writing and retains maximum plain text for Telegram",async()=>{
+  const state=setup();
+  const headers={Authorization:a};
+  assert.equal((await call("chat-api",{action:"send",type:"image",text:"س".repeat(901)},headers)).status,400);
+  assert.equal(state.docs.size,0);
+  const text="س".repeat(4000);
+  assert.equal((await call("chat-api",{action:"send",type:"text",clientMessageId:mid,text},headers)).status,200);
+  assert.ok(state.sends.at(-1).body.text.endsWith(text));
+  assert.ok(state.sends.at(-1).body.text.length<=4096);
 });

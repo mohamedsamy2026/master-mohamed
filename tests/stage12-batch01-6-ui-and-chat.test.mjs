@@ -20,7 +20,7 @@ test('lesson fetches the authenticated student results and uses student action i
   const src = read('src/Page/DashboardStudent/LessonPage.jsx');
   assert.match(src, /const studentId = profile\?\.id/);
   assert.match(src, /isBackendConfigured \? studentId : getCurrentStudent\(/);
-  assert.match(src, /getResultsByStudentId\(currentStudentId\)/);
+  assert.match(src, /getStudentExamStates\(currentStudentId, rows\.map\(exam => exam\.id\)\)/);
   assert.match(src, /getStudentExamAction\(relatedExam\?\.id, studentExamResults\)/);
   assert.match(src, /to=\{relatedExamAction\.to\}/);
   assert.match(src, /\{relatedExamAction\.label\}/);
@@ -40,7 +40,7 @@ test('master email request is named clearly, without claiming it was tested on t
 });
 test('chat notification keeps student display name and ID only for internal routing', () => {
   const src=read('supabase/functions/_shared/chatDelivery.ts');
-  assert.match(src, /String\(profile\.data\.name \|\| ''\)\.trim\(\)\.slice\(0, 100\) \|\| 'طالب'/);
+  assert.match(src, /String\(profile\.data\.name \|\| ''\)\.trim\(\)\.slice\(0, 70\) \|\| 'طالب'/);
   assert.match(src, /رسالة من الطالب: \$\{name\}/);
   assert.doesNotMatch(src, /ID: \$\{uid\}/);
 });

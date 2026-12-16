@@ -132,8 +132,8 @@ export default function MasterBooks() {
   const deleteMessage = !deleteTarget
     ? ""
     : deleteTarget.book
-      ? `سيتم حذف الكتاب "${deleteTarget.book.title}" نهائيًا، ومعه ${deleteTarget.summary.requestsCount} طلب شراء وسجل ${deleteTarget.summary.buyersCount} مشترٍ (لن يظهر الكتاب عندهم بعد الحذف). لا يمكن التراجع.`
-      : `سيتم حذف ${deleteTarget.summary.booksCount} كتاب نهائيًا، ومعهم ${deleteTarget.summary.requestsCount} طلب شراء وسجل ${deleteTarget.summary.buyersCount} عملية شراء. لا يمكن التراجع.`;
+      ? `سيُحذف الكتاب "${deleteTarget.book.title}" ويتوقف التحميل من المنصة. تبقى ${deleteTarget.summary.requestsCount} طلبات شراء وسجلات ${deleteTarget.summary.buyersCount} من الملكيات الفعّالة.`
+      : `سيُحذف ${deleteTarget.summary.booksCount} كتابًا ويتوقف تحميلها من المنصة. تبقى ${deleteTarget.summary.requestsCount} طلبات شراء وسجلات ${deleteTarget.summary.buyersCount} من الملكيات الفعّالة.`;
 
   const gradeOptions = [
     { value: "all", label: "كل الصفوف" },

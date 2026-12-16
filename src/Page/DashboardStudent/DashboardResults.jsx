@@ -28,8 +28,11 @@ import { useEffect, useMemo, useState } from "react";
 
 export default function DashboardResults() {
   const { profile } = useAuth();
-  const student = useMemo(() => studentFromProfile(profile), [profile]);
-  const studentId = student?.id;
+  const studentId = useMemo(() => studentFromProfile(profile)?.id, [profile]);
+  return studentId ? <StudentResults key={studentId} studentId={studentId} /> : null;
+}
+
+function StudentResults({ studentId }) {
   const [isLoading, setIsLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
   const [retryKey, setRetryKey] = useState(0);
@@ -39,6 +42,7 @@ export default function DashboardResults() {
 
   useEffect(() => {
     let cancelled = false;
+    const request = new AbortController();
 
     async function loadResults() {
       setIsLoading(true);
@@ -46,7 +50,7 @@ export default function DashboardResults() {
       try {
         if (!studentId) throw new Error("تعذر قراءة بيانات الحساب.");
 
-        const results = await getResultsByStudentId(studentId);
+        const results = await getResultsByStudentId(studentId, { signal: request.signal });
 
         if (cancelled) return;
 
@@ -97,6 +101,7 @@ export default function DashboardResults() {
 
     return () => {
       cancelled = true;
+      request.abort();
     };
   }, [studentId, retryKey]);
 

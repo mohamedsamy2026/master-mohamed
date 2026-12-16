@@ -1,4 +1,6 @@
 import { invalidateQueryPrefixes } from "../lib/queryCache";
+import { isBackendConfigured } from "../lib/supabaseClient";
+import { runAdminBulkCleanup } from "./adminBulkCleanup";
 import { callOptionalAdminRpc, adminRpcPageResult, getAdminCachedRead } from "../lib/adminRpc";
 import { adminOptions } from "./adminOptionsService";
 import {
@@ -164,7 +166,8 @@ async function __deleteMasterBookRequest(requestId) {
   return { ok: true };
 }
 
-async function __deleteAllMasterBookRequests() {
+async function __deleteAllMasterBookRequests(onProgress) {
+  if (isBackendConfigured) return { deletedRequests: (await runAdminBulkCleanup("books", onProgress)).removed };
   return { deletedRequests: await deleteAllBookPurchaseRequests() };
 }
 
