@@ -97,9 +97,10 @@ Deno.serve(browserHandler(async (req) => {
     if (action === 'send') {
       const type = input.type === 'image' ? 'image' : 'text';
       const text = typeof input.text === 'string' ? input.text.trim() : '';
-      const textLimit = type === 'image' ? 900 : MAX_TEXT;
-      if (text.length > textLimit || (type === 'text' && text.length === 0)) {
-        return corsResponse({ error: `اكتب نصًا لا يتجاوز ${textLimit} حرف.` }, 400);
+      // Open tabs on the previous client can still send up to MAX_TEXT with an image.
+      // Delivery sends the full text separately when it exceeds Telegram's caption limit.
+      if (text.length > MAX_TEXT || (type === 'text' && text.length === 0)) {
+        return corsResponse({ error: `اكتب نصًا لا يتجاوز ${MAX_TEXT} حرف.` }, 400);
       }
       const suppliedId = String(input.clientMessageId || '');
       if (suppliedId && !uuidPattern.test(suppliedId)) {
@@ -203,8 +204,13 @@ Deno.serve(browserHandler(async (req) => {
     }
 
     if (action === 'deleteAll') {
-      const jobId = String(input.jobId ?? '');
-      if (!uuidPattern.test(jobId)) return corsResponse({error:'رقم عملية الحذف مطلوب.'},400);
+      const jobId = input.jobId;
+      if (jobId == null || jobId === '') {
+        return corsResponse({ error: 'حدّث الصفحة ثم أكّد حذف المحادثات من جديد.' }, 409);
+      }
+      if (typeof jobId !== 'string' || !uuidPattern.test(jobId)) {
+        return corsResponse({ error: 'رقم عملية الحذف غير صالح.' }, 400);
+      }
       return corsResponse(await stepBulkChatCleanup(db,jobId));
     }
 

@@ -64,8 +64,14 @@ export async function studentTelegramDocuments(collection,uid) {
 }
 export async function removeStudentChatMetadata(uid) { state().docs.delete(`chats/${uid}`); }
 export async function countChatMessages(uid) { return (await recentMessages(uid)).messages.length; }
-export async function uploadBytes() { throw Error("no file in text fixture"); }
-export async function readBytes() {
+export async function uploadBytes(path, bytes, contentType) {
+  if (contentType !== "image/webp") throw Error("unexpected fixture attachment type");
+  (state().uploads ??= []).push(path);
+  (state().images ??= new Map()).set(path, Uint8Array.from(bytes));
+}
+export async function readBytes(path) {
+  const image = state().images?.get(path);
+  if (image) return image;
   if (state().syntheticImage) return state().syntheticImage;
   throw Error("no file in text fixture");
 }
@@ -73,6 +79,6 @@ export async function deleteBytes(name) {
   if (state().failBulkMedia) throw Error("synthetic media deletion unavailable");
   (state().removedMedia ??= []).push(name);
 }
-export const decodeBase64 = atob;
-export const encodeBase64 = btoa;
+export const decodeBase64 = value => Uint8Array.from(atob(value), character => character.charCodeAt(0));
+export const encodeBase64 = bytes => Buffer.from(bytes).toString("base64");
 export const RESET_DOCUMENT = "__reset";

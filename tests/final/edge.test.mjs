@@ -356,6 +356,25 @@ test("chat bulk deletion resumes a failed attachment and leaves messages created
   assert.ok(state.docs.has(newPath));
 });
 
+test("legacy bulk chat deletion requests a refresh without claiming or creating a batch",async()=>{
+  const state=setup();
+  const message=`chats/${a}/messages/${mid}`;
+  const batch={id:mid,kind:"chat",removed:0,started_at:"2026-01-01T00:00:02Z"};
+  state.docs.set(message,{id:mid,createTime:"2026-01-01T00:00:01Z"});
+  state.tables.admin_bulk_cleanups=[{...batch}];
+  const legacy={action:"deleteAll"};
+  assert.equal((await call("chat-api",legacy,{Authorization:a})).status,403);
+  const response=await call("chat-api",legacy,{Authorization:admin});
+  assert.equal(response.status,409);
+  assert.deepEqual(await response.json(),{error:"حدّث الصفحة ثم أكّد حذف المحادثات من جديد."});
+  const malformed=await call("chat-api",{...legacy,jobId:[mid]},{Authorization:admin});
+  assert.equal(malformed.status,400);
+  assert.ok(state.docs.has(message));
+  assert.deepEqual(state.tables.admin_bulk_cleanups,[batch]);
+  assert.ok(state.rpcCalls.every(([name])=>name==="edge_request_gate"));
+  assert.equal(state.sends.length,0);
+});
+
 test("chat batch reports unavailable Telegram copies once and does not rescan a completed job",async()=>{
   const state=setup();
   const ref=`telegram_ref/${a}/messages/42`;
@@ -368,29 +387,49 @@ test("chat batch reports unavailable Telegram copies once and does not rescan a 
   assert.equal(state.sends.length,1);
 });
 
-test("long legacy image text is delivered intact after a cooldown without sending the image twice",async()=>{
+test("a legacy client can upload an image with maximum text and retry after a caption cooldown",async()=>{
   const state=setup();
-  const text="س".repeat(1600);
+  const text="س".repeat(4000);
+  const path=`chats/${a}/${mid}.webp`;
+  const body={action:"send",type:"image",clientMessageId:mid,text,image:"UklGRiIAAABXRUJQVlA4IBYAAAAwAQCdASoBAAEAAUAmJaQAA3AA/v89WAAAAA=="};
+  const send=()=>call("chat-api",body,{Authorization:a});
   state.distinctTelegramIds=true;
   state.captionCooldown=true;
-  state.syntheticImage=new Uint8Array([1,2,3,4]);
-  state.tables.chat_delivery_queue=[{student_id:a,message_id:mid,phase:"send",claim_token:null,attempts:0}];
-  state.docs.set(`chats/${a}/messages/${mid}`,{id:mid,text,storagePath:`chats/${a}/${mid}.webp`});
-  assert.equal(await deliverOne(state.db,a,mid),"retry");
+  const first=await send();
+  assert.equal(first.status,200);
+  const saved=await first.json();
+  assert.equal(saved.message.text,text);
+  assert.equal(saved.telegramQueued,true);
+  assert.equal(state.docs.get(`chats/${a}/messages/${mid}`).text,text);
   assert.equal(state.tables.chat_delivery_queue[0].phase,"map");
   assert.equal(state.tables.chat_delivery_queue[0].remote_message_id,42);
   state.captionCooldown=false;
   assert.equal(await deliverOne(state.db,a,mid),"delivered");
+  assert.equal((await (await send()).json()).alreadySaved,true);
+  assert.deepEqual(state.uploads,[path]);
   assert.deepEqual(state.sends.map(note=>note.method),["sendDocument","sendMessage","sendMessage"]);
+  assert.match(state.sends[0].body.caption,/رسالة منفصلة/);
   assert.equal(state.sends.at(-1).body.text,text);
+  assert.equal(state.docs.get("telegram_map/42").uid,a);
   assert.equal(state.docs.get("telegram_map/44").uid,a);
 });
 
-test("chat rejects oversized image text before writing and retains maximum plain text for Telegram",async()=>{
+test("chat enforces the text, attachment format and size, and quota bounds for legacy uploads",async()=>{
   const state=setup();
   const headers={Authorization:a};
-  assert.equal((await call("chat-api",{action:"send",type:"image",text:"س".repeat(901)},headers)).status,400);
+  const image={action:"send",type:"image",text:"س".repeat(4000)};
+  const callImage=data=>call("chat-api",{...image,...data},headers);
+  assert.equal((await callImage({text:"س".repeat(4001),image:btoa("RIFF\x04\x00\x00\x00WEBP")})).status,400);
+  assert.equal((await callImage({image:btoa("wrong format")})).status,400);
+  assert.equal((await callImage({image:"A".repeat(700004)})).status,413);
+  assert.equal((await callImage({image:btoa("RIFF\x04\x00\x00\x00WEBP"+"a".repeat(500000))})).status,400);
+  state.status=429;
+  assert.equal((await callImage({image:btoa("RIFF\x04\x00\x00\x00WEBP")})).status,429);
   assert.equal(state.docs.size,0);
+  assert.equal(state.tables.chat_delivery_queue,undefined);
+  assert.equal(state.uploads,undefined);
+  assert.equal(state.sends.length,0);
+  state.status=200;
   const text="س".repeat(4000);
   assert.equal((await call("chat-api",{action:"send",type:"text",clientMessageId:mid,text},headers)).status,200);
   assert.ok(state.sends.at(-1).body.text.endsWith(text));
