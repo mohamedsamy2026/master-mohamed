@@ -270,7 +270,7 @@ export default function MasterExamManage() {
                 {expiredSessions.error ? <p role="alert" className="text-danger">{expiredSessions.error}</p> : (
                   <>
                     <p className="mt-2 text-sm text-white/60">بإجابات محفوظة: {expiredSessions.data.withAnswers} · بدون إجابات: {expiredSessions.data.empty}</p>
-                    <button type="button" className={softButtonClass}
+                    <button type="button" className={`mt-3 ${softButtonClass}`}
                       disabled={isBusy || (!expiredSessions.data.withAnswers && !expiredSessions.data.empty)}
                       onClick={() => setConfirmTarget({ kind: "expired-sessions" })}>إنهاء الجلسات المنتهية</button>
                   </>
